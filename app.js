@@ -2,7 +2,7 @@
 // CricTracker — Frontend App
 // ============================================================
 
-const APP_VERSION = '1.1.5';
+const APP_VERSION = '2.0.0';
 
 function haptic(pattern) {
   try { if (navigator.vibrate) navigator.vibrate(pattern); } catch (e) {}
@@ -59,7 +59,11 @@ function setBtnBusy(btn, active, busyText, idleText) {
 }
 
 const API_URL = (typeof CRICKET_API_URL !== 'undefined') ? CRICKET_API_URL : '';
-const WRITE_ACTIONS = new Set(['removePlayer', 'lockMatch', 'deleteMatch', 'setPlayerAmount', 'renamePlayer', 'deletePlayer']);
+const WRITE_ACTIONS = new Set([
+  'createMatch', 'removePlayer', 'lockMatch', 'deleteMatch',
+  'setPlayerAmount', 'renamePlayer', 'deletePlayer', 'addPlayer',
+  'verifyPaid', 'verifyAllClaimed', 'rejectClaim', 'reversePayment'
+]);
 const UPI_VPA_RE = /^[\w.\-]{2,}@[a-z]{2,}$/i;
 const UPI_PHONE_RE = /^\d{10}$/;
 
@@ -69,6 +73,10 @@ function isValidPayInput(raw) {
 }
 
 // --- State ---
+let _apiV2 = false;
+let _homeFilter = 'all';
+let _statsFilter = 'all';
+let _payConfirmTarget = null;
 let currentMatchId = null;
 let _currentMatch = null;
 let _costSaveTimer = null;
@@ -173,6 +181,8 @@ function updateAdminButton() {
   }
   updateStatsAddPlayerVisibility();
   updateNewMatchFabVisibility();
+  const exportBtn = document.getElementById('btn-export-backup');
+  if (exportBtn) exportBtn.style.display = getAdminBypass() ? '' : 'none';
 }
 
 function updateStatsAddPlayerVisibility() {
@@ -295,7 +305,18 @@ async function submitAdminLogin() {
   }
 
   try {
-    // Client gate (durga/petals) — works even if server has no adminLogin action
+    // Try server-side adminLogin first (Cloudflare Worker v2 issues signed HMAC token)
+    const serverLogin = await api('adminLogin', { username, password }, 'POST', { silent: true });
+    if (serverLogin.success && serverLogin.token) {
+      endLoginBusy();
+      finishAdminLogin(serverLogin.token);
+      return;
+    }
+    if (serverLogin.error && /Invalid username or password/i.test(serverLogin.error)) {
+      return failLogin('Wrong username or password — organizers only', 'both');
+    }
+
+    // Fallback for legacy Apps Script deployments that lack adminLogin
     if (userOk && passOk) {
       const check = await api('validateAdmin', { token: gate.token }, 'POST');
       if (check.error) {
@@ -323,18 +344,8 @@ async function submitAdminLogin() {
       return;
     }
 
-    const data = await api('adminLogin', { username, password }, 'POST');
-    if (data.success && data.token) {
-      endLoginBusy();
-      finishAdminLogin(data.token);
-      return;
-    }
-
-    if (data.error && data.error.includes('Invalid username or password')) {
-      return failLogin('Wrong username or password', 'both');
-    }
-    if (data.error && !data.error.includes('Unknown action')) {
-      return failLogin(data.error, 'both');
+    if (serverLogin.error && !serverLogin.error.includes('Unknown action')) {
+      return failLogin(serverLogin.error, 'both');
     }
     return failLogin('Wrong username or password — organizers only', 'both');
   } catch (e) {
@@ -408,24 +419,36 @@ async function api(action, params = {}, method = 'GET', opts = {}) {
   }
   try {
     let payload = { ...params };
-    if (method === 'POST' && WRITE_ACTIONS.has(action) && payload.matchId) {
-      const token = payload.writeToken || getAuthToken(payload.matchId);
-      if (token) payload.writeToken = token;
+    const authToken = payload.writeToken
+      || (payload.matchId ? getAuthToken(payload.matchId) : null)
+      || getAdminBypass();
+    if (method === 'POST' && WRITE_ACTIONS.has(action) && authToken) {
+      payload.writeToken = authToken;
     }
     let resp;
     if (method === 'GET') {
       const qs = new URLSearchParams({ action, ...payload }).toString();
-      resp = await fetch(`${API_URL}?${qs}`, { redirect: 'follow' });
+      const headers = {};
+      if (opts.auth && authToken) headers.Authorization = `Bearer ${authToken}`;
+      resp = await fetch(`${API_URL}?${qs}`, { redirect: 'follow', headers });
     } else {
+      const headers = { 'Content-Type': 'text/plain' };
+      if (WRITE_ACTIONS.has(action) && authToken) {
+        headers.Authorization = `Bearer ${authToken}`;
+      }
       resp = await fetch(API_URL, {
         method: 'POST',
         redirect: 'follow',
-        headers: { 'Content-Type': 'text/plain' },
+        headers,
         body: JSON.stringify({ action, ...payload })
       });
     }
     const text = await resp.text();
-    try { return JSON.parse(text); }
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && parsed.apiVersion === 2) _apiV2 = true;
+      return parsed;
+    }
     catch (e) { return { error: 'Server returned invalid response' }; }
   } catch (err) {
     console.error('API error:', err);
@@ -547,10 +570,35 @@ function updateModeBadge() {
   updateAdminButton();
 }
 
+function resetMatchViewState() {
+  clearTimeout(_costSaveTimer);
+  _costSaveTimer = null;
+  _lastPersistedCost = null;
+  _costBlockedValue = null;
+  _currentMatch = null;
+  const costInput = document.getElementById('total-cost');
+  if (costInput) {
+    costInput.value = '';
+    costInput.oninput = null;
+    costInput.onblur = null;
+  }
+  const splitSection = document.getElementById('split-cost-section');
+  if (splitSection) splitSection.dataset.editing = '';
+  const equalRadio = document.querySelector('input[name="split-mode"][value="equal"]');
+  if (equalRadio) equalRadio.checked = true;
+  const reconcileBar = document.getElementById('reconcile-bar');
+  if (reconcileBar) { reconcileBar.style.display = 'none'; reconcileBar.innerHTML = ''; }
+  const tallyStrip = document.getElementById('pay-tally-strip');
+  if (tallyStrip) { tallyStrip.style.display = 'none'; tallyStrip.innerHTML = ''; }
+  closePayConfirmModal();
+}
+
 async function handleRoute() {
   closeInfoModal();
   closeShareMenu();
+  closePayConfirmModal();
   clearTimeout(_costSaveTimer);
+  _costSaveTimer = null;
   _loadGeneration++;
 
   const hash = window.location.hash || '#/';
@@ -617,8 +665,10 @@ async function handleRoute() {
         _pickerSelectedNew.clear();
         renderNewMatchPickerTags();
         ensureKnownPlayers();
+        updateRepeatMatchButton();
       }
     } else if (hash.startsWith('#/match/')) {
+      resetMatchViewState();
       activeView = document.getElementById('view-match');
       activeView.style.display = '';
       backBtn.style.display = '';
@@ -723,6 +773,11 @@ window.addEventListener('DOMContentLoaded', () => {
     if (e.key === 'Escape') { e.preventDefault(); toggleAddPlayerForm(); }
   });
 
+  const payConfirmNote = document.getElementById('pay-confirm-note');
+  if (payConfirmNote) payConfirmNote.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); submitPayConfirm(); }
+  });
+
   // Native <dialog> handles Escape via 'cancel' event; add backdrop click-to-close
   document.querySelectorAll('dialog.modal-dialog').forEach(dialog => {
     dialog.addEventListener('click', e => {
@@ -740,35 +795,39 @@ window.addEventListener('DOMContentLoaded', () => {
       swatch.classList.add('active');
     });
   }
-
-  // Long-press to toggle paid (600ms hold)
-  let _lpTimer = null;
-  document.addEventListener('pointerdown', e => {
-    const item = e.target.closest('.player-item');
-    if (!item || item.dataset.canToggle !== 'true') return;
-    if (e.target.closest('.player-remove, .player-amount-input, .player-name-editable')) return;
-    _lpTimer = setTimeout(() => {
-      _lpTimer = null;
-      haptic(HAPTIC.confirm);
-      const name = item.dataset.playerName;
-      const newPaid = item.dataset.paid !== 'true';
-      togglePaid(item, name, newPaid);
-    }, 600);
-  });
-  document.addEventListener('pointerup', () => { if (_lpTimer) { clearTimeout(_lpTimer); _lpTimer = null; } });
-  document.addEventListener('pointercancel', () => { if (_lpTimer) { clearTimeout(_lpTimer); _lpTimer = null; } });
-  document.addEventListener('pointermove', e => {
-    if (_lpTimer && (Math.abs(e.movementX) > 3 || Math.abs(e.movementY) > 3)) {
-      clearTimeout(_lpTimer); _lpTimer = null;
-    }
-  });
 });
 
 // --- Event Delegation (replaces inline onclick for security) ---
 function setupEventDelegation() {
+  const reconcileBar = document.getElementById('reconcile-bar');
+  if (reconcileBar) {
+    reconcileBar.addEventListener('click', (e) => {
+      if (e.target.closest('[data-rec-confirm-all]')) {
+        handleVerifyAllClaimed();
+        return;
+      }
+      const confirmBtn = e.target.closest('[data-rec-confirm]');
+      if (confirmBtn) {
+        verifyPlayerPayment(null, confirmBtn.dataset.recConfirm);
+        return;
+      }
+      const rejectBtn = e.target.closest('[data-rec-reject]');
+      if (rejectBtn) {
+        rejectPlayerClaim(rejectBtn.dataset.recReject);
+      }
+    });
+  }
+
   const playerList = document.getElementById('player-list');
   if (playerList) {
     playerList.addEventListener('click', (e) => {
+      const nudgeBtn = e.target.closest('.btn-nudge-player');
+      if (nudgeBtn) {
+        e.stopPropagation();
+        if (nudgeBtn.dataset.nudgePlayer) nudgeSinglePlayer(nudgeBtn.dataset.nudgePlayer);
+        return;
+      }
+
       const nameSpan = e.target.closest('.player-name-editable');
       if (nameSpan && nameSpan.dataset.renameName) {
         openRenameModal(nameSpan.dataset.renameName, nameSpan.dataset.renameId || '');
@@ -790,8 +849,7 @@ function setupEventDelegation() {
 
       if (item.dataset.canToggle === 'true') {
         const name = item.dataset.playerName;
-        const newPaid = item.dataset.paid !== 'true';
-        if (name) togglePaid(item, name, newPaid);
+        if (name) handlePlayerRowTap(item, name);
       }
     });
 
@@ -1119,7 +1177,66 @@ function invalidatePlayersCache() {
 }
 
 function matchListFingerprint(matches) {
-  return (matches || []).map(m => `${m.matchId}:${m.playerCount || 0}:${m.paidCount || 0}`).join('|');
+  return (matches || []).map(m => `${m.matchId}:${m.totalCost || 0}:${m.playerCount || 0}:${m.paidCount || 0}:${m.claimedCount || 0}`).join('|');
+}
+
+function setHomeFilter(filter) {
+  _homeFilter = filter || 'all';
+  document.querySelectorAll('[data-home-filter]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.homeFilter === _homeFilter);
+  });
+  const listEl = document.getElementById('match-list');
+  const emptyEl = document.getElementById('no-matches');
+  if (_matchListCache && listEl && emptyEl) {
+    renderMatchList(_matchListCache, listEl, emptyEl);
+  }
+}
+
+function updateRepeatMatchButton() {
+  const btn = document.getElementById('btn-repeat-match');
+  if (!btn) return;
+  if (_matchListCache && _matchListCache.length > 0) {
+    btn.style.display = '';
+    return;
+  }
+  btn.style.display = 'none';
+  warmApiContainer().then(() => {
+    if (_matchListCache && _matchListCache.length > 0) btn.style.display = '';
+  });
+}
+
+async function prefillFromLastMatch() {
+  if (!_matchListCache || !_matchListCache.length) return;
+  const last = _matchListCache[0];
+  setAppBusy(true, 'Loading last match…');
+  try {
+    const payToEl = document.getElementById('pay-to');
+    const payUpiEl = document.getElementById('pay-upi');
+    if (payToEl && last.payTo) payToEl.value = last.payTo;
+    if (payUpiEl && last.payToUPI) payUpiEl.value = last.payToUPI;
+
+    const accentPicker = document.getElementById('accent-picker');
+    if (accentPicker) {
+      const targetColor = last.accentColor || '';
+      accentPicker.querySelectorAll('.accent-swatch').forEach(s => {
+        s.classList.toggle('active', (s.dataset.color || '') === targetColor);
+      });
+    }
+
+    await ensureKnownPlayers();
+    const detail = await api('match', { id: last.matchId }, 'GET', { silent: true });
+    if (detail?.match?.players?.length) {
+      _pickerSelectedNew.clear();
+      detail.match.players.forEach(p => {
+        addKnownPlayerName(p.name);
+        _pickerSelectedNew.add(normalizePlayerKey(p.name));
+      });
+      renderNewMatchPickerTags();
+    }
+    showToast(`Copied setup from ${formatDate(last.date)}!`);
+  } finally {
+    setAppBusy(false);
+  }
 }
 
 async function loadMatches(force = false) {
@@ -1167,16 +1284,31 @@ async function loadMatches(force = false) {
 }
 
 function renderMatchList(matches, listEl, emptyEl) {
+  const filterBar = document.getElementById('home-filter-bar');
   if (matches.length === 0) {
+    if (filterBar) filterBar.style.display = 'none';
     listEl.innerHTML = '';
     emptyEl.style.display = '';
     return;
   }
   emptyEl.style.display = 'none';
+  if (filterBar) filterBar.style.display = matches.length >= 2 ? '' : 'none';
+
+  const visible = matches.filter(m => {
+    const isSettled = m.totalCost > 0 && m.playerCount > 0 && m.paidCount === m.playerCount;
+    if (_homeFilter === 'open') return !isSettled;
+    if (_homeFilter === 'settled') return isSettled;
+    return true;
+  });
+
+  if (visible.length === 0) {
+    listEl.innerHTML = `<div class="empty-state" style="padding:36px 20px"><p>No ${_homeFilter} matches</p></div>`;
+    return;
+  }
 
   // Group by date
   const groups = {};
-  matches.forEach(m => {
+  visible.forEach(m => {
     const dateKey = m.date || 'Unknown';
     if (!groups[dateKey]) groups[dateKey] = [];
     groups[dateKey].push(m);
@@ -1194,6 +1326,7 @@ function renderMatchList(matches, listEl, emptyEl) {
       const isPartial = hasCost && m.paidCount > 0 && !allPaid;
       const isCheckin = !hasCost && m.playerCount > 0;
       const isEmpty = m.playerCount === 0;
+      const claimedCount = Number(m.claimedCount) || 0;
 
       let stateClass = '';
       if (allPaid) stateClass = 'card-all-paid';
@@ -1206,17 +1339,20 @@ function renderMatchList(matches, listEl, emptyEl) {
 
       const isExact = m.splitMode === 'exact';
       const perPlayer = hasCost && m.playerCount > 0 ? Math.ceil(m.totalCost / m.playerCount) : 0;
+      const verifyPill = (claimedCount > 0 && !allPaid)
+        ? `<span class="match-card-verify-pill">${claimedCount} to check</span>`
+        : '';
       const statusBadge = allPaid
         ? `<span class="match-card-settled">All settled</span>`
         : hasCost
-          ? `<span class="match-card-status status-locked">${m.paidCount > 0 ? 'Collecting' : 'Awaiting payment'}</span>`
+          ? `<span class="match-card-status status-locked">${m.paidCount > 0 ? 'Collecting' : 'Awaiting payment'}</span>${verifyPill}`
           : isCheckin
             ? `<span class="match-card-status status-checkin">${m.playerCount} at crease</span>`
             : `<span class="match-card-status status-checkin">Awaiting players</span>`;
 
       const splitLabel = isExact ? 'Custom split' : `₹${perPlayer}/player`;
       const cardMeta = hasCost
-        ? `${escapeHtml(m.payTo || '—')} · ${splitLabel} · ${m.paidCount}/${m.playerCount} paid`
+        ? `${escapeHtml(m.payTo || '—')} · ${splitLabel} · ${m.paidCount}/${m.playerCount} confirmed`
         : `${escapeHtml(m.payTo || '—')} · ${m.playerCount} player${m.playerCount !== 1 ? 's' : ''}`;
 
       const accentAttr = m.accentColor ? ` data-accent="${escapeAttr(m.accentColor)}"` : '';
@@ -1226,7 +1362,7 @@ function renderMatchList(matches, listEl, emptyEl) {
           <div class="match-card-body">
             <div class="match-card-top">
               <span class="match-card-cost">${hasCost ? '<span class="match-card-cost-prefix">₹</span>' + m.totalCost : '<span class="text-muted" style="font-size:14px">No cost yet</span>'}</span>
-              ${statusBadge}
+              <span>${statusBadge}</span>
             </div>
             <div class="match-card-submeta">${cardMeta}</div>
             ${hasCost && !allPaid && m.playerCount > 0 ? `
@@ -1237,7 +1373,7 @@ function renderMatchList(matches, listEl, emptyEl) {
               </svg>
               <span class="match-card-progress">
                 <span class="progress-bar"><span class="progress-fill" style="width:${pct}%"></span></span>
-                <span class="progress-label">${m.paidAmount > 0 ? '₹' + m.paidAmount + ' collected' : 'No payments yet'}</span>
+                <span class="progress-label">${m.paidAmount > 0 ? '₹' + m.paidAmount + ' confirmed' : (claimedCount > 0 ? claimedCount + ' marked paid · tap to check' : 'No payments yet')}</span>
               </span>
             </div>` : hasCost && allPaid ? `
             <div class="match-card-bottom">
@@ -1298,19 +1434,25 @@ async function handleCreateMatch(btn) {
     if (data.writeToken) storeWriteToken(data.matchId, data.writeToken);
     invalidateMatchListCache();
 
+    let batchWarning = '';
     if (_pickerSelectedNew.size > 0 && data.matchId) {
       const pickedNames = _knownPlayers
         .filter(p => _pickerSelectedNew.has(normalizePlayerKey(p.name)))
         .map(p => p.name);
       if (pickedNames.length) {
         setAppBusy(true, `Adding ${pickedNames.length} player${pickedNames.length === 1 ? '' : 's'}…`);
-        await api('checkInBatch', { matchId: data.matchId, playerNames: pickedNames }, 'POST');
-        pickedNames.forEach(addKnownPlayerName);
+        const batchRes = await api('checkInBatch', { matchId: data.matchId, playerNames: pickedNames }, 'POST');
+        if (batchRes?.error) {
+          batchWarning = `Match created, but adding players failed: ${batchRes.error}`;
+        } else {
+          pickedNames.forEach(addKnownPlayerName);
+        }
       }
       _pickerSelectedNew.clear();
     }
 
-    showToast('Match created!');
+    if (batchWarning) showToast(batchWarning, 'error', 4500);
+    else showToast('Match created!');
     const adminQuery = data.writeToken ? `?w=${encodeURIComponent(data.writeToken)}` : '';
     navigate(`#/match/${encodeURIComponent(data.matchId)}${adminQuery}`);
   } catch (e) {
@@ -1380,6 +1522,7 @@ async function loadMatch(matchId, options = {}) {
   let match = data.match;
   if (isSplitStale(match)) {
     match = await resyncSplitIfStale(match, matchId);
+    if (_loadGeneration !== gen) return;
   }
 
   applyMatchData(match, matchId);
@@ -1453,12 +1596,14 @@ function applyMatchData(match, matchId) {
     _lastPersistedCost = match.totalCost;
   } else {
     _lastPersistedCost = null;
+    costInput.value = '';
     try {
       const pending = localStorage.getItem('pending_cost_' + matchId);
       if (pending) {
         costInput.value = pending;
         if (match.players.length > 0) {
           setTimeout(() => {
+            if (currentMatchId !== matchId) return;
             const pendingCheck = localStorage.getItem('pending_cost_' + matchId);
             if (pendingCheck) {
               localStorage.removeItem('pending_cost_' + matchId);
@@ -1474,6 +1619,8 @@ function applyMatchData(match, matchId) {
   updateSplitModeUI(match);
   updateSplitAssignmentBar(match);
   updateSplitDoneButton(match);
+  renderPayTallyStrip(match);
+  renderReconcileBar(match);
 
   const badge = document.getElementById('player-count-badge');
   if (badge) {
@@ -1486,9 +1633,13 @@ function applyMatchData(match, matchId) {
 
   if (_canWrite) {
     costInput.oninput = () => {
+      _costBlockedValue = null;
       updateSplitPreview();
       clearTimeout(_costSaveTimer);
-      _costSaveTimer = setTimeout(() => saveCost(), 1500);
+      _costSaveTimer = setTimeout(() => {
+        _costSaveTimer = null;
+        saveCost();
+      }, 1500);
     };
     costInput.onblur = () => {
       if (_costSaveTimer) { clearTimeout(_costSaveTimer); _costSaveTimer = null; saveCost(); }
@@ -1862,6 +2013,114 @@ async function saveCost() {
   }
 }
 
+function getPlayerPaymentStatus(match, p) {
+  if (!match || !match.totalCost) return 'unpaid';
+  if (p.paymentStatus) return p.paymentStatus;
+  return p.paid ? 'verified' : 'unpaid';
+}
+
+function getPlayerDue(match, p) {
+  if (typeof p.due === 'number') return p.due;
+  if (p.paid) return 0;
+  return getPlayerOwed(match, p);
+}
+
+function getPlayerVerifiedPaid(match, p) {
+  if (typeof p.verifiedPaid === 'number') return p.verifiedPaid;
+  return p.paid ? getPlayerOwed(match, p) : 0;
+}
+
+function formatShortTime(isoStr) {
+  if (!isoStr) return '';
+  try {
+    const d = new Date(isoStr);
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+}
+
+function renderPayTallyStrip(match) {
+  const strip = document.getElementById('pay-tally-strip');
+  if (!strip) return;
+  const players = match?.players || [];
+  if (!match?.totalCost || players.length === 0) {
+    strip.style.display = 'none';
+    strip.innerHTML = '';
+    return;
+  }
+
+  let confirmedAmt = 0;
+  let claimedAmt = 0;
+  let leftAmt = 0;
+  for (const p of players) {
+    const st = getPlayerPaymentStatus(match, p);
+    confirmedAmt += getPlayerVerifiedPaid(match, p);
+    if (st === 'claimed') claimedAmt += (p.claimedAmount || getPlayerDue(match, p));
+    leftAmt += getPlayerDue(match, p);
+  }
+  const unpaidOnlyLeft = Math.max(0, leftAmt - claimedAmt);
+
+  const pills = [];
+  pills.push(`<span class="tally-pill tally-confirmed">✓ ₹${Math.round(confirmedAmt)} confirmed</span>`);
+  if (claimedAmt > 0) {
+    pills.push(`<span class="tally-pill tally-claimed">⏳ ₹${Math.round(claimedAmt)} marked paid</span>`);
+  }
+  if (unpaidOnlyLeft > 0) {
+    pills.push(`<span class="tally-pill tally-left">₹${Math.round(unpaidOnlyLeft)} unpaid</span>`);
+  }
+  strip.innerHTML = pills.join('');
+  strip.style.display = '';
+}
+
+function renderReconcileBar(match) {
+  const bar = document.getElementById('reconcile-bar');
+  if (!bar) return;
+  if (!_canWrite || !match?.totalCost) {
+    bar.style.display = 'none';
+    bar.innerHTML = '';
+    return;
+  }
+
+  const claimed = (match.players || [])
+    .filter(p => getPlayerPaymentStatus(match, p) === 'claimed')
+    .sort((a, b) => (a.claimTimestamp || '').localeCompare(b.claimTimestamp || ''));
+
+  if (claimed.length === 0) {
+    bar.style.display = 'none';
+    bar.innerHTML = '';
+    return;
+  }
+
+  const rowsHtml = claimed.map(p => {
+    const amt = p.claimedAmount || getPlayerDue(match, p);
+    const timeStr = formatShortTime(p.claimTimestamp);
+    const metaParts = [`₹${amt}`];
+    if (timeStr) metaParts.push(timeStr);
+    if (p.claimNote) metaParts.push(p.claimNote);
+    return `
+      <div class="reconcile-row">
+        <div class="reconcile-info">
+          <span class="reconcile-name">${escapeHtml(p.name)}</span>
+          <span class="reconcile-meta">${escapeHtml(metaParts.join(' · '))}</span>
+        </div>
+        <div class="reconcile-actions">
+          <button type="button" class="btn-rec-confirm" data-rec-confirm="${escapeAttr(p.name)}">✓ Confirm</button>
+          <button type="button" class="btn-rec-reject" data-rec-reject="${escapeAttr(p.name)}" title="Not received in bank">✕</button>
+        </div>
+      </div>`;
+  }).join('');
+
+  bar.innerHTML = `
+    <div class="reconcile-head">
+      <span class="reconcile-title">Needs bank check (${claimed.length})</span>
+      <button type="button" class="btn-confirm-all" data-rec-confirm-all="1">Confirm all (${claimed.length})</button>
+    </div>
+    <div class="reconcile-list">${rowsHtml}</div>`;
+  bar.style.display = '';
+}
+
 function renderPlayerList(match) {
   const listEl = document.getElementById('player-list');
   const players = match.players || [];
@@ -1870,42 +2129,97 @@ function renderPlayerList(match) {
   if (players.length === 0) {
     listEl.innerHTML = `
       <div class="empty-state" style="padding:32px 24px">
-        <img class="empty-logo app-logo" src="logo.png?v=1.1.4" width="96" height="96" alt="">
+        <img class="empty-logo app-logo" src="logo.png?v=${APP_VERSION}" width="96" height="96" alt="">
         <h3>No one at the crease</h3>
         <p>Type a name above and tap Add</p>
       </div>`;
     return;
   }
 
+  const statusRank = { unpaid: 0, partial: 1, claimed: 2, verified: 3 };
   const sorted = [...players].sort((a, b) => {
-    if (hasCost && a.paid !== b.paid) return a.paid ? 1 : -1;
+    if (hasCost) {
+      const ra = statusRank[getPlayerPaymentStatus(match, a)] ?? 0;
+      const rb = statusRank[getPlayerPaymentStatus(match, b)] ?? 0;
+      if (ra !== rb) return ra - rb;
+    }
     return a.name.localeCompare(b.name);
   });
 
   const isExact = isExactSplit(match);
-  const perPlayer = isExact ? 0 : expectedPerPlayer(match);
 
   listEl.innerHTML = sorted.map((p, i) => {
+    const status = getPlayerPaymentStatus(match, p);
+    const isVerified = hasCost && status === 'verified';
+    const isClaimed = hasCost && status === 'claimed';
+    const isPartial = hasCost && status === 'partial';
+    const isRejected = hasCost && !isVerified && !isClaimed && !!p.rejected;
     const canToggle = hasCost;
     const showRemove = !hasCost && _canWrite;
     const owed = getPlayerOwed(match, p);
+    const due = getPlayerDue(match, p);
+    const verifiedPaid = getPlayerVerifiedPaid(match, p);
+
+    let subHtml = '';
+    if (hasCost) {
+      if (isClaimed) {
+        const parts = ['Marked paid'];
+        const t = formatShortTime(p.claimTimestamp);
+        if (t) parts.push(t);
+        if (p.claimNote) parts.push(p.claimNote);
+        parts.push(_canWrite ? 'tap to confirm' : 'waiting check');
+        subHtml = `<span class="player-sub sub-claimed">${escapeHtml(parts.join(' · '))}</span>`;
+      } else if (isPartial) {
+        subHtml = `<span class="player-sub sub-partial">₹${verifiedPaid} confirmed · ₹${due} left</span>`;
+      } else if (isRejected) {
+        const reason = p.rejectedNote ? `Not received (${p.rejectedNote}) — recheck` : 'Not received — please recheck payment';
+        subHtml = `<span class="player-sub sub-rejected">${escapeHtml(reason)}</span>`;
+      } else if (isVerified && p.credit > 0) {
+        subHtml = `<span class="player-sub sub-credit">Confirmed · ₹${p.credit} credit</span>`;
+      }
+    }
+
+    const showNudge = hasCost && _canWrite && (status === 'unpaid' || status === 'partial');
+    const nudgeBtn = showNudge
+      ? `<button type="button" class="btn-nudge-player" data-nudge-player="${escapeAttr(p.name)}" title="Send WhatsApp reminder">Remind</button>`
+      : '';
+
     const amountHtml = hasCost
-      ? (isExact && _canWrite && !p.paid
+      ? (isExact && _canWrite && !isVerified
         ? `<span class="player-amount-edit-wrap"><span class="player-amount-prefix">₹</span><input type="number" class="player-amount-input" data-player-name="${escapeAttr(p.name)}" value="${p.amountOwed}" min="0" inputmode="numeric"></span>`
-        : `<span class="player-amount ${p.paid ? 'paid-amount' : ''}">₹${owed}</span>`)
+        : `<span class="player-amount ${isVerified ? 'paid-amount' : ''}">₹${isPartial ? due : owed}</span>`)
       : (showRemove
         ? `<button class="player-remove" data-player-name="${escapeAttr(p.name)}" title="Remove">✕</button>`
         : '');
-    const exactEdit = isExact && _canWrite && hasCost && !p.paid && isSplitEditing();
+
+    const exactEdit = isExact && _canWrite && hasCost && !isVerified && isSplitEditing();
+    const rowClasses = [
+      'player-item',
+      isVerified ? 'paid' : '',
+      isClaimed ? 'claimed' : '',
+      isPartial ? 'partial' : '',
+      isRejected ? 'rejected' : '',
+      exactEdit ? 'player-item-exact' : ''
+    ].filter(Boolean).join(' ');
+
+    const checkIcon = !hasCost ? '✓' : isVerified ? '✓' : isClaimed ? '⏳' : '';
+
     return `
-      <div class="player-item ${p.paid && hasCost ? 'paid' : ''} ${exactEdit ? 'player-item-exact' : ''}"
+      <div class="${rowClasses}"
            data-player-name="${escapeAttr(p.name)}"
            data-can-toggle="${canToggle}"
-           data-paid="${p.paid && hasCost}"
-           style="animation-delay:${i * 50}ms">
-        <div class="player-checkbox ${hasCost ? '' : 'checked-in'}">${hasCost ? (p.paid ? '✓' : '') : '✓'}</div>
-        <span class="player-name ${getAdminBypass() ? 'player-name-editable' : ''}" title="${getAdminBypass() ? 'Tap to rename' : escapeAttr(p.name)}" data-rename-name="${escapeAttr(p.name)}" data-rename-id="${escapeAttr(p.playerId || '')}">${escapeHtml(p.name)}</span>
-        ${amountHtml}
+           data-payment-status="${status}"
+           data-paid="${isVerified}"
+           style="animation-delay:${Math.min(i, 12) * 35}ms">
+        <div class="player-checkbox ${hasCost ? '' : 'checked-in'}">${checkIcon}</div>
+        <div class="player-main">
+          <span class="player-name ${getAdminBypass() ? 'player-name-editable' : ''}" title="${getAdminBypass() ? 'Tap to rename' : escapeAttr(p.name)}" data-rename-name="${escapeAttr(p.name)}" data-rename-id="${escapeAttr(p.playerId || '')}">${escapeHtml(p.name)}</span>
+          ${subHtml}
+        </div>
+        <div class="player-right">
+          ${nudgeBtn}
+          ${amountHtml}
+        </div>
       </div>`;
   }).join('');
 }
@@ -1917,16 +2231,18 @@ function updateSummary(match) {
     summaryBar.style.display = 'none';
     return;
   }
-  const paidCount = players.filter(p => p.paid).length;
-  if (paidCount === players.length) {
+  const verifiedCount = players.filter(p => getPlayerPaymentStatus(match, p) === 'verified').length;
+  const claimedCount = players.filter(p => getPlayerPaymentStatus(match, p) === 'claimed').length;
+  if (verifiedCount === players.length) {
     summaryBar.style.display = 'none';
     return;
   }
   summaryBar.style.display = '';
-  const paidAmount = players.filter(p => p.paid).reduce((s, p) => s + getPlayerOwed(match, p), 0);
-  const remaining = Math.max(0, match.totalCost - paidAmount);
+  const verifiedAmount = players.reduce((s, p) => s + getPlayerVerifiedPaid(match, p), 0);
+  const remaining = Math.max(0, Math.round(match.totalCost - verifiedAmount));
+  const claimedPart = claimedCount > 0 ? ` · <span style="color:var(--warn)">${claimedCount} to check</span>` : '';
   document.getElementById('summary-text').innerHTML =
-    `<strong>${paidCount}/${players.length}</strong> paid · <span style="color:var(--warn)">₹${remaining} left</span>`;
+    `<strong>${verifiedCount}/${players.length}</strong> confirmed${claimedPart} · <span style="color:var(--warn)">₹${remaining} left</span>`;
 }
 
 // --- Bulk Check In ---
@@ -2496,74 +2812,328 @@ async function handleDeleteMatch() {
   location.hash = '#/';
 }
 
-// --- Mark Paid ---
-async function togglePaid(el, playerName, paid) {
-  if (_markPaidPending.has(playerName)) return;
+// --- 3-State Payment Actions (Trust-first + Organizer Verification) ---
 
-  const player = _currentMatch?.players.find(
+function handlePlayerRowTap(el, playerName) {
+  if (!_currentMatch || !_currentMatch.totalCost) return;
+  const player = _currentMatch.players.find(
     p => p.name.toLowerCase() === playerName.toLowerCase()
   );
+  if (!player) return;
 
-  if (!paid && player && !player.paid) {
-    return showToast('Not marked as paid', 'error');
+  const status = getPlayerPaymentStatus(_currentMatch, player);
+
+  if (_canWrite) {
+    // Organizer: 1-tap direct confirm from unpaid/partial/claimed; safe confirm before reversing verified
+    if (status === 'verified') {
+      if (!confirm(`Reverse confirmed payment for ${player.name}?`)) return;
+      reversePlayerPayment(el, player.name);
+    } else {
+      verifyPlayerPayment(el, player.name);
+    }
+    return;
   }
 
-  const params = { matchId: currentMatchId, playerName, paid };
-  if (!paid) {
-    const token = getUndoAuthToken(currentMatchId);
-    if (!token) return showToast('Could not undo — ask organizer', 'error');
-    params.writeToken = token;
+  // Player flow: double confirmation prevents accidental clicks
+  if (status === 'verified') {
+    showToast('Payment confirmed by organizer!');
+    return;
+  }
+  if (status === 'claimed') {
+    if (confirm(`Withdraw your payment mark for ${player.name}?`)) {
+      cancelPlayerClaim(el, player.name);
+    }
+    return;
   }
 
+  openPayConfirmModal(player, el);
+}
+
+function openPayConfirmModal(player, el) {
+  const modal = document.getElementById('pay-confirm-modal');
+  const summary = document.getElementById('pay-confirm-summary');
+  const noteInput = document.getElementById('pay-confirm-note');
+  const submitBtn = document.getElementById('pay-confirm-submit');
+  if (!modal || !_currentMatch) return;
+
+  const due = getPlayerDue(_currentMatch, player);
+  _payConfirmTarget = { playerName: player.name, amount: due, el };
+
+  if (summary) {
+    const payTo = _currentMatch.payTo ? ` to ${escapeHtml(_currentMatch.payTo)}` : '';
+    const upi = _currentMatch.payToUPI ? ` (${escapeHtml(_currentMatch.payToUPI)})` : '';
+    summary.innerHTML = `Mark <strong>${escapeHtml(player.name)}</strong> as paid <strong>₹${due}</strong>${payTo}${upi}?`;
+  }
+  if (noteInput) noteInput.value = '';
+  if (submitBtn) submitBtn.textContent = `Yes, I've paid ₹${due}`;
+
+  if (!modal.open) modal.showModal();
+}
+
+function closePayConfirmModal() {
+  _payConfirmTarget = null;
+  const modal = document.getElementById('pay-confirm-modal');
+  if (modal && modal.open) modal.close();
+}
+
+async function submitPayConfirm() {
+  if (!_payConfirmTarget) return;
+  const { playerName, amount, el } = _payConfirmTarget;
+  const note = (document.getElementById('pay-confirm-note')?.value || '').trim();
+  closePayConfirmModal();
+  await claimPlayerPayment(el, playerName, amount, note);
+}
+
+function applyMatchUpdateFromAction(data, playerName, fallbackMutate) {
+  if (data.match) {
+    applyMatchData(data.match, currentMatchId);
+  } else if (_currentMatch) {
+    const player = _currentMatch.players.find(p => p.name.toLowerCase() === playerName.toLowerCase());
+    if (player && fallbackMutate) fallbackMutate(player);
+    renderPayTallyStrip(_currentMatch);
+    renderReconcileBar(_currentMatch);
+    renderPlayerList(_currentMatch);
+    updateSummary(_currentMatch);
+  }
+  invalidateMatchListCache(currentMatchId);
+  invalidatePlayersCache();
+  invalidatePlayerHistoryCache();
+}
+
+function celebrateIfAllSettled() {
+  if (!_currentMatch || !_currentMatch.totalCost || !_currentMatch.players?.length) return;
+  const allVerified = _currentMatch.players.every(p => getPlayerPaymentStatus(_currentMatch, p) === 'verified');
+  if (allVerified) {
+    haptic(HAPTIC.success);
+    showToast('All out! Every player is confirmed!');
+    fireConfetti();
+  }
+}
+
+async function claimPlayerPayment(el, playerName, amount, note = '') {
+  if (_markPaidPending.has(playerName)) return;
   _markPaidPending.add(playerName);
-  el.classList.add('settling');
-  setAppBusy(true, paid ? 'Marking paid…' : 'Undoing…');
+  if (el) el.classList.add('settling');
+  setAppBusy(true, 'Marking paid…');
+
   let data;
   try {
-    data = await api('markPaid', params, 'POST');
+    if (_apiV2) {
+      data = await api('claimPaid', { matchId: currentMatchId, playerName, amount, note }, 'POST');
+    } else {
+      data = await api('markPaid', { matchId: currentMatchId, playerName, paid: true }, 'POST');
+    }
   } finally {
     _markPaidPending.delete(playerName);
-    el.classList.remove('settling');
+    if (el) el.classList.remove('settling');
+    setAppBusy(false);
+  }
+
+  if (data.error) return showToast(data.error, 'error');
+  haptic(HAPTIC.confirm);
+
+  applyMatchUpdateFromAction(data, playerName, (p) => {
+    if (_apiV2) {
+      p.paymentStatus = 'claimed';
+      p.claimedAmount = amount;
+      p.claimNote = note;
+      p.claimTimestamp = new Date().toISOString();
+      p.rejected = false;
+    } else {
+      p.paid = true;
+      p.paidTimestamp = new Date().toISOString();
+    }
+  });
+
+  if (_apiV2) {
+    showToast('Marked paid! Organizer will confirm after checking UPI');
+  } else {
+    showPaidUndoToast(playerName, el);
+    celebrateIfAllSettled();
+  }
+}
+
+async function cancelPlayerClaim(el, playerName) {
+  if (_markPaidPending.has(playerName)) return;
+  _markPaidPending.add(playerName);
+  setAppBusy(true, 'Withdrawing…');
+  let data;
+  try {
+    data = await api('cancelClaim', { matchId: currentMatchId, playerName }, 'POST');
+  } finally {
+    _markPaidPending.delete(playerName);
     setAppBusy(false);
   }
   if (data.error) return showToast(data.error, 'error');
+  applyMatchUpdateFromAction(data, playerName, (p) => {
+    p.paymentStatus = p.verifiedPaid > 0 ? 'partial' : 'unpaid';
+    p.claimedAmount = 0;
+    p.claimNote = '';
+  });
+  showToast('Payment mark withdrawn');
+}
 
+async function verifyPlayerPayment(el, playerName) {
+  if (_markPaidPending.has(playerName)) return;
+  _markPaidPending.add(playerName);
+  if (el) el.classList.add('settling');
+  setAppBusy(true, 'Confirming payment…');
+  let data;
+  try {
+    if (_apiV2) {
+      data = await api('verifyPaid', { matchId: currentMatchId, playerName }, 'POST');
+    } else {
+      data = await api('markPaid', { matchId: currentMatchId, playerName, paid: true }, 'POST');
+    }
+  } finally {
+    _markPaidPending.delete(playerName);
+    if (el) el.classList.remove('settling');
+    setAppBusy(false);
+  }
+  if (data.error) return showToast(data.error, 'error');
   haptic(HAPTIC.confirm);
-  el.classList.add('flash');
-  setTimeout(() => el.classList.remove('flash'), 400);
 
-  if (_currentMatch) {
-    if (player) {
-      player.paid = paid;
-      player.paidTimestamp = paid ? new Date().toISOString() : '';
-      if (data.amountOwed) player.amountOwed = data.amountOwed;
+  applyMatchUpdateFromAction(data, playerName, (p) => {
+    p.paid = true;
+    p.paymentStatus = 'verified';
+    p.verifiedPaid = getPlayerOwed(_currentMatch, p);
+    p.due = 0;
+    p.claimedAmount = 0;
+    p.rejected = false;
+    p.paidTimestamp = new Date().toISOString();
+  });
+
+  showToast(`${playerName} confirmed!`);
+  celebrateIfAllSettled();
+}
+
+async function handleVerifyAllClaimed() {
+  if (!_canWrite || !currentMatchId) return;
+  setAppBusy(true, 'Confirming all…');
+  let data;
+  try {
+    data = await api('verifyAllClaimed', { matchId: currentMatchId }, 'POST');
+  } finally {
+    setAppBusy(false);
+  }
+  if (data.error) return showToast(data.error, 'error');
+  if (data.match) applyMatchData(data.match, currentMatchId);
+  invalidateMatchListCache(currentMatchId);
+  invalidatePlayersCache();
+  invalidatePlayerHistoryCache();
+  showToast(`Confirmed ${data.verifiedCount || 0} payment${data.verifiedCount === 1 ? '' : 's'}!`);
+  celebrateIfAllSettled();
+}
+
+async function rejectPlayerClaim(playerName) {
+  if (!_canWrite || !currentMatchId) return;
+  if (!confirm(`Mark ${playerName}'s payment as not received?\n\nThey'll move back to Pending so you can send a reminder.`)) return;
+  setAppBusy(true, 'Updating…');
+  let data;
+  try {
+    data = await api('rejectClaim', { matchId: currentMatchId, playerName, note: 'Not received in bank' }, 'POST');
+  } finally {
+    setAppBusy(false);
+  }
+  if (data.error) return showToast(data.error, 'error');
+  applyMatchUpdateFromAction(data, playerName, (p) => {
+    p.paymentStatus = p.verifiedPaid > 0 ? 'partial' : 'unpaid';
+    p.claimedAmount = 0;
+    p.rejected = true;
+    p.rejectedNote = 'Not received in bank';
+  });
+  showToast(`${playerName} moved back to pending`);
+}
+
+async function reversePlayerPayment(el, playerName) {
+  if (_markPaidPending.has(playerName)) return;
+  _markPaidPending.add(playerName);
+  setAppBusy(true, 'Reversing…');
+  let data;
+  try {
+    if (_apiV2) {
+      data = await api('reversePayment', { matchId: currentMatchId, playerName }, 'POST');
+    } else {
+      const token = getUndoAuthToken(currentMatchId);
+      if (!token) return showToast('Could not undo — ask organizer', 'error');
+      data = await api('markPaid', { matchId: currentMatchId, playerName, paid: false, writeToken: token }, 'POST');
     }
-    renderPlayerList(_currentMatch);
-    updateSummary(_currentMatch);
-    invalidateMatchListCache(currentMatchId);
-    if (player?.playerId) invalidatePlayerHistoryCache(player.playerId);
-    else invalidatePlayerHistoryCache();
+  } finally {
+    _markPaidPending.delete(playerName);
+    setAppBusy(false);
   }
+  if (data.error) return showToast(data.error, 'error');
+  applyMatchUpdateFromAction(data, playerName, (p) => {
+    p.paid = false;
+    p.paymentStatus = 'unpaid';
+    p.verifiedPaid = 0;
+    p.due = getPlayerOwed(_currentMatch, p);
+    p.paidTimestamp = '';
+  });
+  showToast('Payment reversed');
+}
 
-  if (paid && player && !hasWriteAccess()) {
-    showPaidUndoToast(playerName, el);
-  } else if (!paid) {
-    showToast('Payment unmarked');
-  }
-
-  if (_currentMatch && _currentMatch.totalCost > 0) {
-    const allPaid = _currentMatch.players.length > 0 &&
-      _currentMatch.players.every(p => p.paid);
-    if (allPaid && paid) {
-      haptic(HAPTIC.success);
-      showToast('All out! Every player has paid!');
-      fireConfetti();
-    }
-  }
+// Kept for undo toast backward compatibility on legacy Apps Script backend
+async function togglePaid(el, playerName, paid) {
+  if (paid) return verifyPlayerPayment(el, playerName);
+  return reversePlayerPayment(el, playerName);
 }
 
 // --- Player Stats ---
 let _statsLoadSeq = 0;
+let _statsSearchQuery = '';
+
+function applyStatsSortAndFilter(players) {
+  let filtered = _statsFilter === 'dues'
+    ? players.filter(p => (Number(p.outstanding) || 0) > 0)
+    : [...players];
+
+  const q = (_statsSearchQuery || '').trim().toLowerCase();
+  if (q) {
+    filtered = filtered.filter(p => (p.name || '').toLowerCase().includes(q));
+  }
+
+  filtered.sort((a, b) => {
+    const va = a[_statsSortKey], vb = b[_statsSortKey];
+    if (typeof va === 'string') {
+      return _statsSortAsc ? va.localeCompare(vb) : vb.localeCompare(va);
+    }
+    return _statsSortAsc ? va - vb : vb - va;
+  });
+  return filtered;
+}
+
+function setStatsSearch(query) {
+  _statsSearchQuery = query || '';
+  if (!window._statsPlayers) return;
+  const displayPlayers = applyStatsSortAndFilter(window._statsPlayers);
+  const body = document.getElementById('stats-cards-body');
+  if (!body) return;
+  if (displayPlayers.length === 0) {
+    const msg = _statsSearchQuery.trim()
+      ? `No players matching "${escapeHtml(_statsSearchQuery.trim())}"`
+      : 'Everyone is settled up!';
+    body.innerHTML = `<div class="empty-state" style="padding:32px 20px"><p>${msg}</p></div>`;
+    return;
+  }
+  renderStatsCards(displayPlayers);
+}
+
+function nudgeStatsDuePlayer(name, amount) {
+  const amt = Math.round(Number(amount) || 0);
+  if (!name || amt <= 0) return;
+  const msg = `Hey ${name}, friendly reminder — ₹${amt} is still pending for cricket. Please share once done. Thanks!`;
+  const url = `https://wa.me/?text=${encodeURIComponent(msg)}`;
+  const win = window.open(url, '_blank', 'noopener');
+  if (!win) {
+    copyText(msg, `Reminder copied for ${name}`);
+  }
+}
+
+function setStatsFilter(filter) {
+  _statsFilter = filter || 'all';
+  if (window._statsPlayers) renderStatsUI(window._statsPlayers);
+}
 
 function renderStatsUI(players) {
   const tableWrap = document.getElementById('stats-table-wrap');
@@ -2578,7 +3148,15 @@ function renderStatsUI(players) {
 
   noStats.style.display = 'none';
   window._statsPlayers = players;
+  const duesCount = players.filter(p => (Number(p.outstanding) || 0) > 0).length;
   tableWrap.innerHTML = `
+      <div class="stats-search-wrap">
+        <input type="search" id="stats-search-input" class="input stats-search-input" placeholder="Search ${players.length} players…" value="${escapeAttr(_statsSearchQuery)}" oninput="setStatsSearch(this.value)" autocomplete="off">
+      </div>
+      <div class="filter-pills" style="margin-top:0">
+        <button type="button" class="filter-pill${_statsFilter === 'all' ? ' active' : ''}" onclick="setStatsFilter('all')">All (${players.length})</button>
+        <button type="button" class="filter-pill${_statsFilter === 'dues' ? ' active' : ''}" onclick="setStatsFilter('dues')">Has Dues (${duesCount})</button>
+      </div>
       <div class="stats-sort-bar">
         <span class="stats-sort-label">Sort:</span>
         <button class="stats-sort-btn${_statsSortKey === 'matches' ? ' active' : ''}" id="ssb-matches" onclick="sortStats('matches')">Games</button>
@@ -2587,7 +3165,17 @@ function renderStatsUI(players) {
         <button class="stats-sort-btn${_statsSortKey === 'name' ? ' active' : ''}" id="ssb-name" onclick="sortStats('name')">A–Z</button>
       </div>
       <div class="stats-cards" id="stats-cards-body"></div>`;
-  renderStatsCards(players);
+
+  const displayPlayers = applyStatsSortAndFilter(players);
+  if (displayPlayers.length === 0) {
+    const body = document.getElementById('stats-cards-body');
+    const msg = _statsSearchQuery.trim()
+      ? `No players matching "${escapeHtml(_statsSearchQuery.trim())}"`
+      : 'Everyone is settled up!';
+    if (body) body.innerHTML = `<div class="empty-state" style="padding:32px 20px"><p>${msg}</p></div>`;
+    return;
+  }
+  renderStatsCards(displayPlayers);
 }
 
 async function loadStats(force = false) {
@@ -2698,7 +3286,8 @@ function renderStatCard(p, index = 0) {
   const isAdmin = !!getAdminBypass();
   const adminHtml = isAdmin ? `
         <div class="stat-card-actions">
-          <button type="button" class="stat-action-btn" title="Rename" data-rename-name="${escapeAttr(p.name)}" data-rename-id="${escapeAttr(p.playerId || '')}">✎</button>
+          <button type="button" class="stat-action-btn" title="Rename or remove player" data-rename-name="${escapeAttr(p.name)}" data-rename-id="${escapeAttr(p.playerId || '')}">✎</button>
+          ${p.outstanding > 0 ? `<button type="button" class="row-nudge-btn" title="Remind on WhatsApp" onclick="event.stopPropagation();nudgeStatsDuePlayer('${escapeJsAttr(p.name)}',${Number(p.outstanding) || 0})">Remind</button>` : ''}
         </div>` : '';
   const expandable = p.playerId && p.matches > 0;
   const expandBtn = expandable ? `<button type="button" class="stat-expand-btn" data-player-id="${escapeAttr(p.playerId)}" title="Match history">▶</button>` : '';
@@ -2737,21 +3326,7 @@ function sortStats(key) {
     _statsSortKey = key;
     _statsSortAsc = key === 'name';
   }
-
-  document.querySelectorAll('.stats-sort-btn').forEach(b => b.classList.remove('active'));
-  const btn = document.getElementById('ssb-' + key);
-  if (btn) btn.classList.add('active');
-
-  const players = window._statsPlayers || [];
-  players.sort((a, b) => {
-    let va = a[key], vb = b[key];
-    if (typeof va === 'string') {
-      return _statsSortAsc ? va.localeCompare(vb) : vb.localeCompare(va);
-    }
-    return _statsSortAsc ? va - vb : vb - va;
-  });
-
-  renderStatsCards(players);
+  if (window._statsPlayers) renderStatsUI(window._statsPlayers);
 }
 
 // --- Player History Drill-down ---
@@ -2806,8 +3381,15 @@ function renderPlayerHistory(history) {
   if (!history.length) return '<div class="history-empty">No match history</div>';
   return '<div class="history-list">' + history.map(h => {
     const dateStr = h.date ? formatDate(h.date) : 'Unknown date';
-    const paidClass = h.paid ? 'history-paid' : 'history-unpaid';
-    const paidLabel = h.paid ? '✓ Paid' : 'Unpaid';
+    const st = h.paymentStatus || (h.paid ? 'verified' : 'unpaid');
+    const paidClass = st === 'verified' ? 'history-paid' : 'history-unpaid';
+    const paidLabel = st === 'verified'
+      ? '✓ Confirmed'
+      : st === 'claimed'
+        ? '⏳ Marked paid'
+        : st === 'partial'
+          ? `₹${h.due} left`
+          : 'Unpaid';
     return `<div class="history-row">
       <div class="history-row-top">
         <span class="history-date">${escapeHtml(dateStr)}</span>
@@ -2895,21 +3477,33 @@ function buildShareContent(match) {
     }
     body += `\n`;
 
-    const paid = players.filter(p => p.paid);
-    const unpaid = players.filter(p => !p.paid);
+    const confirmed = players.filter(p => getPlayerPaymentStatus(match, p) === 'verified');
+    const claimed = players.filter(p => getPlayerPaymentStatus(match, p) === 'claimed');
+    const pending = players.filter(p => {
+      const st = getPlayerPaymentStatus(match, p);
+      return st === 'unpaid' || st === 'partial';
+    });
 
-    if (paid.length > 0) {
-      body += `✅ Paid (${paid.length}):\n`;
-      paid.forEach(p => { body += `  • ${p.name} — ₹${getPlayerOwed(match, p)}\n`; });
+    if (confirmed.length > 0) {
+      body += `✅ Confirmed (${confirmed.length}):\n`;
+      confirmed.forEach(p => { body += `  • ${p.name} — ₹${getPlayerOwed(match, p)}\n`; });
       body += `\n`;
     }
-    if (unpaid.length > 0) {
-      body += `⏳ Pending (${unpaid.length}):\n`;
-      unpaid.forEach(p => { body += `  • ${p.name} — ₹${getPlayerOwed(match, p)}\n`; });
+    if (claimed.length > 0) {
+      body += `🟡 Marked paid / checking (${claimed.length}):\n`;
+      claimed.forEach(p => { body += `  • ${p.name} — ₹${p.claimedAmount || getPlayerDue(match, p)}\n`; });
+      body += `\n`;
+    }
+    if (pending.length > 0) {
+      body += `⏳ Pending (${pending.length}):\n`;
+      pending.forEach(p => {
+        const tag = p.rejected ? ' (recheck)' : '';
+        body += `  • ${p.name} — ₹${getPlayerDue(match, p)}${tag}\n`;
+      });
       body += `\n`;
     }
 
-    body += `Open match:\n${url}`;
+    body += `Mark paid here:\n${url}`;
   } else {
     body += `👥 ${players.length} player${players.length !== 1 ? 's' : ''} checked in\n`;
     body += `💰 Cost not set yet\n\n`;
@@ -2919,8 +3513,110 @@ function buildShareContent(match) {
   return { shareTitle, body, msg: `${shareTitle}\n\n${body}`, url };
 }
 
+function buildPendingReminderContent(match) {
+  const players = match?.players || [];
+  const pending = players.filter(p => {
+    const st = getPlayerPaymentStatus(match, p);
+    return st === 'unpaid' || st === 'partial';
+  });
+  const dateStr = formatDate(match.date);
+  const url = getMatchPlayerUrl(match.matchId);
+  const shareTitle = `🏏 Cricket payment reminder — ${dateStr}`;
+  let body = `Quick reminder for ${dateStr} match:\n\n`;
+  pending.forEach(p => {
+    const due = getPlayerDue(match, p);
+    const note = p.rejected ? ' (not received yet — please recheck)' : '';
+    body += `• ${p.name} — ₹${due}${note}\n`;
+  });
+  if (match.payTo) {
+    body += `\n📤 Pay to: ${match.payTo}`;
+    if (match.payToUPI) body += ` (${match.payToUPI})`;
+    body += `\n`;
+  }
+  body += `\nOnce paid, tap your name here:\n${url}`;
+  return { shareTitle, body, msg: `${shareTitle}\n\n${body}`, pendingCount: pending.length };
+}
+
+function buildSinglePlayerNudge(match, player) {
+  const dateStr = formatDate(match.date);
+  const due = getPlayerDue(match, player);
+  const url = getMatchPlayerUrl(match.matchId);
+  const upi = match.payToUPI ? ` (${match.payToUPI})` : '';
+  const payTo = match.payTo ? ` to ${match.payTo}${upi}` : '';
+  const prefix = player.rejected
+    ? `Hi ${player.name}, couldn't spot your ₹${due} transfer for the ${dateStr} cricket match — could you please recheck?`
+    : `Hi ${player.name}, quick reminder for ₹${due} from the ${dateStr} cricket match!`;
+  return `${prefix}\nPay${payTo}\nMark paid: ${url}`;
+}
+
+function openWhatsAppOrCopy(text, fallbackToast) {
+  try { navigator.clipboard?.writeText(text); } catch (e) {}
+  if (IS_MOBILE) {
+    const waUrl = `https://wa.me/?text=${encodeURIComponent(text)}`;
+    window.open(waUrl, '_blank', 'noopener');
+    showToast('Opening WhatsApp (also copied)');
+    return;
+  }
+  showToast(fallbackToast || 'Copied! Paste in WhatsApp');
+}
+
+function sharePendingReminder() {
+  if (!_currentMatch) return;
+  const { msg, pendingCount } = buildPendingReminderContent(_currentMatch);
+  if (!pendingCount) {
+    closeShareMenu();
+    return showToast('No pending players to remind!');
+  }
+  closeShareMenu();
+  openWhatsAppOrCopy(msg, `Reminder for ${pendingCount} pending player${pendingCount > 1 ? 's' : ''} copied!`);
+}
+
+function nudgeSinglePlayer(playerName) {
+  if (!_currentMatch) return;
+  const player = _currentMatch.players.find(p => p.name.toLowerCase() === playerName.toLowerCase());
+  if (!player) return;
+  const msg = buildSinglePlayerNudge(_currentMatch, player);
+  openWhatsAppOrCopy(msg, `Reminder for ${player.name} copied!`);
+}
+
+async function downloadBackupExport() {
+  if (!getAdminBypass()) return showToast('Organizer login required', 'error');
+  setAppBusy(true, 'Preparing backup…');
+  try {
+    let payload;
+    if (_apiV2) {
+      payload = await api('exportBackup', {}, 'GET', { auth: true, silent: true });
+    }
+    if (!payload || payload.error) {
+      const [mRes, pRes] = await Promise.all([
+        api('matches', {}, 'GET', { silent: true }),
+        api('players', {}, 'GET', { silent: true })
+      ]);
+      payload = {
+        exportedAt: new Date().toISOString(),
+        source: 'legacy',
+        matches: mRes.matches || [],
+        players: pRes.players || []
+      };
+    }
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `crictracker-backup-${todayISO()}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    showToast('Backup downloaded!');
+  } catch (e) {
+    showToast('Could not download backup', 'error');
+  } finally {
+    setAppBusy(false);
+  }
+}
+
 function openInfoModal() {
   const modal = document.getElementById('info-modal');
+  const exportBtn = document.getElementById('btn-export-backup');
+  if (exportBtn) exportBtn.style.display = getAdminBypass() ? '' : 'none';
   if (modal && !modal.open) modal.showModal();
 }
 
@@ -2931,6 +3627,14 @@ function closeInfoModal() {
 
 function openShareMenu() {
   if (!_currentMatch) return;
+  const remindBtn = document.getElementById('share-btn-remind');
+  if (remindBtn) {
+    const hasPending = _currentMatch.totalCost > 0 && (_currentMatch.players || []).some(p => {
+      const st = getPlayerPaymentStatus(_currentMatch, p);
+      return st === 'unpaid' || st === 'partial';
+    });
+    remindBtn.style.display = hasPending ? '' : 'none';
+  }
   const modal = document.getElementById('share-modal');
   if (modal && !modal.open) modal.showModal();
 }

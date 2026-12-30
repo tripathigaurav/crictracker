@@ -1,0 +1,15 @@
+{
+  "name": "crictracker-worker",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:init:local": "wrangler d1 execute crictracker --local --file=schema.sql",
+    "db:init:remote": "wrangler d1 execute crictracker --remote --file=schema.sql"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

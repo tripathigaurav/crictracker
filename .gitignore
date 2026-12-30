@@ -1,5 +1,8 @@
 # Local secrets — copy config.example.js to config.js
 config.js
+worker/.dev.vars
+worker/.wrangler/
+.local-dev.sqlite*
 
 # OS / editor
 .DS_Store
@@ -11,3 +14,4 @@ Thumbs.db
 .idea/
 .vscode/
 node_modules/
+worker/node_modules/

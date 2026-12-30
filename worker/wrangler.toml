@@ -1,0 +1,14 @@
+name = "crictracker-api"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+# After creating your D1 database (`npx wrangler d1 create crictracker`),
+# replace database_id below with the UUID Wrangler prints.
+[[d1_databases]]
+binding = "DB"
+database_name = "crictracker"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+
+[vars]
+# Optional: restrict CORS to your GitHub Pages origin, or keep "*" for local + mobile PWA testing.
+CORS_ORIGIN = "*"

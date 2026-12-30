@@ -1,8 +1,8 @@
-// CricTracker service worker — cache static assets only (never Apps Script API).
+// CricTracker service worker — cache same-origin static assets only (never API calls).
 // Bump CACHE_NAME when APP_VERSION changes in app.js.
-const CACHE_NAME = 'cric-v1.1.5';
+const CACHE_NAME = 'cric-v2.0.0';
 const PRECACHE = ['./', './index.html', './style.css', './manifest.json', './logo.png', './logo-192.png'];
-const NETWORK_FIRST = ['app.js', 'config.deploy.js'];
+const NETWORK_FIRST = ['app.js', 'config.deploy.js', 'style.css', 'index.html'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -19,11 +19,12 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
-  const url = event.request.url;
-  if (url.includes('script.google.com') || url.includes('googleusercontent.com')) return;
   if (event.request.method !== 'GET') return;
+  const reqUrl = new URL(event.request.url);
+  // Never intercept cross-origin API calls (Apps Script, Cloudflare Workers, etc.)
+  if (reqUrl.origin !== self.location.origin) return;
 
-  const networkFirst = NETWORK_FIRST.some(f => url.includes(f));
+  const networkFirst = NETWORK_FIRST.some(f => reqUrl.pathname.endsWith(f) || reqUrl.pathname.endsWith('/'));
   if (networkFirst) {
     event.respondWith(
       fetch(event.request).then((response) => {

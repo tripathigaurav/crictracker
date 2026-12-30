@@ -1,0 +1,8 @@
+# Copy to worker/.dev.vars for local `wrangler dev` (never commit .dev.vars)
+ADMIN_USER=durga
+ADMIN_PASSWORD=petals
+SESSION_SECRET=replace-with-random-32-char-secret
+# Optional legacy bypass token (keeps old admin links working if desired)
+ADMIN_BYPASS=admin_009
+# Used by backup/SheetSync.gs to pull nightly snapshots via GET /api/export?key=...
+BACKUP_KEY=replace-with-random-backup-key

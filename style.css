@@ -2747,3 +2747,278 @@ body:has(dialog[open]) {
   --accent-subtle: color-mix(in oklch, #F472B6 12%, transparent);
   --accent-border: color-mix(in oklch, #F472B6 25%, transparent);
 }
+
+/* ============================================================
+   v2 — 3-STATE PAYMENTS, RECONCILE STRIP, REMINDERS & FILTERS
+   ============================================================ */
+
+.filter-pills {
+  display: flex;
+  gap: 8px;
+  margin: 12px 0 14px;
+  flex-wrap: wrap;
+}
+.filter-pill {
+  padding: 6px 14px;
+  border-radius: var(--r-pill);
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--bg-2);
+  color: var(--ink-mid);
+  border: 1px solid var(--line);
+  transition: background var(--t-fast), color var(--t-fast), border-color var(--t-fast);
+}
+.filter-pill.active {
+  background: var(--accent-subtle);
+  color: var(--accent);
+  border-color: var(--accent-border);
+}
+
+.btn-repeat-match {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: var(--r-md);
+  background: var(--bg-2);
+  border: 1px dashed var(--accent-border);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+  transition: background var(--t-fast), border-color var(--t-fast);
+}
+.btn-repeat-match:hover {
+  background: var(--accent-subtle);
+  border-color: var(--accent);
+}
+
+/* ---------- PAY TALLY STRIP ---------- */
+.pay-tally-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: center;
+  margin: 10px 0 14px;
+}
+.tally-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: var(--r-pill);
+  font-variant-numeric: tabular-nums;
+}
+.tally-confirmed {
+  color: var(--paid);
+  background: color-mix(in oklch, var(--paid) 14%, transparent);
+  border: 1px solid color-mix(in oklch, var(--paid) 28%, transparent);
+}
+.tally-claimed {
+  color: var(--warn);
+  background: color-mix(in oklch, var(--warn) 14%, transparent);
+  border: 1px solid color-mix(in oklch, var(--warn) 28%, transparent);
+}
+.tally-left {
+  color: var(--ink-mid);
+  background: var(--bg-3);
+  border: 1px solid var(--line);
+}
+
+/* ---------- ORGANIZER RECONCILE STRIP ---------- */
+.reconcile-bar {
+  margin: 12px 0 14px;
+  padding: 14px;
+  border-radius: var(--r-lg);
+  background: color-mix(in oklch, var(--warn) 8%, var(--bg-2));
+  border: 1px solid color-mix(in oklch, var(--warn) 32%, transparent);
+}
+.reconcile-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.reconcile-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--warn);
+  letter-spacing: 0.01em;
+}
+.btn-confirm-all {
+  padding: 6px 12px;
+  border-radius: var(--r-pill);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+  transition: transform var(--t-fast), background var(--t-fast);
+}
+.btn-confirm-all:hover { background: var(--accent-hover); }
+.btn-confirm-all:active { transform: scale(0.97); }
+
+.reconcile-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.reconcile-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--bg-1);
+  border: 1px solid var(--line);
+}
+.reconcile-info {
+  min-width: 0;
+  flex: 1;
+}
+.reconcile-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-hi);
+  display: block;
+}
+.reconcile-meta {
+  font-size: 11px;
+  color: var(--ink-mid);
+  display: block;
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.reconcile-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.btn-rec-confirm {
+  padding: 6px 10px;
+  border-radius: var(--r-sm);
+  background: var(--accent-subtle);
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+}
+.btn-rec-confirm:hover { background: var(--accent); color: var(--accent-ink); }
+.btn-rec-reject {
+  padding: 6px 9px;
+  border-radius: var(--r-sm);
+  background: var(--danger-subtle);
+  border: 1px solid var(--danger-border);
+  color: var(--danger);
+  font-size: 12px;
+  font-weight: 600;
+}
+.btn-rec-reject:hover { background: var(--danger); color: #fff; }
+
+/* ---------- PLAYER 3-STATE ROWS ---------- */
+.player-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.player-sub {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-mid);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.player-sub.sub-claimed { color: var(--warn); }
+.player-sub.sub-partial { color: var(--info); }
+.player-sub.sub-rejected { color: var(--danger); }
+.player-sub.sub-credit { color: var(--paid); }
+
+.player-item.claimed {
+  border-color: color-mix(in oklch, var(--warn) 32%, transparent);
+  background: color-mix(in oklch, var(--warn) 6%, var(--bg-2));
+}
+.player-item.claimed .player-checkbox {
+  border-color: var(--warn);
+  background: color-mix(in oklch, var(--warn) 18%, transparent);
+  color: var(--warn);
+  font-size: 12px;
+}
+.player-item.partial {
+  border-color: color-mix(in oklch, var(--info) 32%, transparent);
+}
+.player-item.rejected {
+  border-color: color-mix(in oklch, var(--danger) 35%, transparent);
+}
+.player-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.btn-nudge-player {
+  padding: 5px 9px;
+  border-radius: var(--r-pill);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-mid);
+  background: var(--bg-3);
+  border: 1px solid var(--line);
+  transition: color var(--t-fast), border-color var(--t-fast), background var(--t-fast);
+}
+.btn-nudge-player:hover {
+  color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent-subtle);
+}
+
+/* ---------- WHATSAPP BUTTON & CONFIRM MODAL ---------- */
+.btn-whatsapp {
+  background: #25D366;
+  color: #06210f;
+  font-weight: 700;
+}
+.btn-whatsapp:hover { background: #1EBE5A; }
+
+.pay-confirm-summary {
+  font-size: 14px;
+  color: var(--ink-hi) !important;
+  background: var(--bg-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  padding: 12px 14px;
+  margin-bottom: 14px !important;
+  line-height: 1.5;
+}
+.pay-confirm-summary strong {
+  color: var(--accent);
+  font-family: var(--font-mono);
+}
+
+.match-card-verify-pill {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 2px 7px;
+  border-radius: var(--r-pill);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--warn);
+  background: color-mix(in oklch, var(--warn) 16%, transparent);
+}
+
+.stats-search-wrap {
+  margin-bottom: 10px;
+}
+.stats-search-input {
+  width: 100%;
+  padding: 9px 12px;
+  font-size: 14px;
+}
+
