@@ -793,7 +793,7 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   position: relative;
   margin: 16px 0;
   padding: 20px;
-  background: linear-gradient(135deg, rgba(24, 29, 36, 0.8) 0%, rgba(15, 19, 24, 0.85) 100%);
+  background: var(--bg-2);
   backdrop-filter: saturate(140%) blur(20px);
   -webkit-backdrop-filter: saturate(140%) blur(20px);
   border: 1px solid var(--line-strong);
@@ -2306,7 +2306,7 @@ button:focus-visible,
   justify-content: center;
 }
 .modal-card {
-  background: rgba(24, 29, 36, 0.85);
+  background: var(--bg-2);
   backdrop-filter: saturate(150%) blur(24px);
   -webkit-backdrop-filter: saturate(150%) blur(24px);
   border: 1px solid var(--line-strong);
@@ -3019,6 +3019,41 @@ body:has(dialog[open]) {
 .stats-search-input {
   width: 100%;
   padding: 9px 12px;
-  font-size: 14px;
+  font-size: 16px; /* below 16px iOS zooms the page on focus */
 }
 
+
+/* ---------- PLAYER VIEW: "WHICH ONE IS YOU?" ---------- */
+.me-card {
+  margin-bottom: 14px;
+  padding: 16px;
+  border-radius: var(--r-lg);
+  background: var(--bg-2);
+  border: 1px solid var(--accent-border);
+}
+.me-title { font-size: 17px; font-weight: 700; color: var(--ink-hi); }
+.me-sub { margin: 4px 0 12px; font-size: 14px; line-height: 1.45; color: var(--ink-mid); }
+.me-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.me-link {
+  display: block;
+  margin: 4px auto 0;
+  padding: 10px;
+  background: none;
+  border: 0;
+  color: var(--ink-mid);
+  font-size: 13px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.me-link:hover { color: var(--ink-hi); }
+.home-organizer-link { margin-top: 20px; }
+.player-item.is-me { border-color: var(--accent); }
+.me-tag {
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--accent);
+  background: var(--accent-subtle);
+}

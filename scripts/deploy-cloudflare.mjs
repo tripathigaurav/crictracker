@@ -1,135 +1,126 @@
 #!/usr/bin/env node
 // ============================================================
-// CricTracker v2 — One-Command Cloudflare Worker + D1 Deployer
-// Automates: login check -> D1 creation -> wrangler.toml patch ->
-// remote schema init -> secret provisioning -> Worker deploy ->
-// live Google Sheet read-only migration & 100% parity check.
+// CricTracker — one-command Cloudflare Worker + D1 deploy
+//   npm run deploy:cloudflare              deploy + copy Sheet data
+//   npm run deploy:cloudflare -- --cutover also point config.deploy.js at it
 //
-// Usage:
-//   npm run deploy:cloudflare
-//   npm run deploy:cloudflare -- --cutover   (also updates config.deploy.js)
+// Sign-in opens in a Chrome incognito window. The organizer password and other
+// secrets are generated once and kept OUTSIDE the repo (it is public), in
+// ~/.crictracker/production.json. Safe to re-run.
 // ============================================================
 
-import { execSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.resolve(__dirname, '..');
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WORKER_DIR = path.join(ROOT, 'worker');
-const WRANGLER_TOML = path.join(WORKER_DIR, 'wrangler.toml');
-const DO_CUTOVER = process.argv.includes('--cutover');
+const TOML = path.join(WORKER_DIR, 'wrangler.toml');
+const CONFIG = path.join(ROOT, 'config.deploy.js');
+const SECRETS_FILE = path.join(os.homedir(), '.crictracker', 'production.json');
+const PLACEHOLDER = 'REPLACE_WITH_D1_DATABASE_ID';
 
-function run(cmd, opts = {}) {
-  console.log(`\n> ${cmd}`);
-  return execSync(cmd, { cwd: WORKER_DIR, stdio: 'inherit', ...opts });
+function wrangler(args, input) {
+  const res = spawnSync('npx', ['wrangler', ...args], { cwd: WORKER_DIR, encoding: 'utf8', input });
+  const out = `${res.stdout || ''}${res.stderr || ''}`;
+  if (res.status !== 0) throw new Error(`wrangler ${args.slice(0, 3).join(' ')} failed:\n${out}`);
+  return out;
 }
 
-function capture(cmd, opts = {}) {
-  return execSync(cmd, { cwd: WORKER_DIR, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], ...opts });
-}
+const signedIn = () => {
+  try { return !/not authenticated/i.test(wrangler(['whoami'])); } catch { return false; }
+};
 
-function putSecret(name, value) {
-  console.log(`Setting Worker secret: ${name}`);
-  const res = spawnSync('npx', ['wrangler', 'secret', 'put', name], {
-    cwd: WORKER_DIR,
-    input: `${value}\n`,
-    encoding: 'utf8',
-    stdio: ['pipe', 'inherit', 'inherit']
+function login() {
+  return new Promise((resolve, reject) => {
+    const child = spawn('npx', ['wrangler', 'login', '--browser=false'], { cwd: WORKER_DIR });
+    let out = '', opened = false;
+    const onData = (d) => {
+      out += d;
+      const url = out.match(/https:\/\/dash\.cloudflare\.com\/oauth2\/auth\S+(?=\s)/);
+      if (!url || opened) return;
+      opened = true;
+      const chrome = spawnSync('open', ['-na', 'Google Chrome', '--args', '--incognito', url[0]]);
+      if (chrome.status !== 0) spawnSync('open', [url[0]]);
+      console.log('Waiting for Cloudflare sign-in in the browser window...');
+    };
+    child.stdout.on('data', onData);
+    child.stderr.on('data', onData);
+    child.on('error', reject);
+    child.on('close', () => (signedIn() ? resolve() : reject(new Error('Cloudflare sign-in was not completed in time'))));
   });
-  if (res.status !== 0) throw new Error(`Failed to set secret ${name}`);
+}
+
+function loadSecrets() {
+  if (fs.existsSync(SECRETS_FILE)) return JSON.parse(fs.readFileSync(SECRETS_FILE, 'utf8'));
+  const secrets = {
+    ADMIN_USER: 'durga',
+    ADMIN_PASSWORD: crypto.randomBytes(8).toString('hex').match(/.{4}/g).join('-'),
+    SESSION_SECRET: crypto.randomBytes(32).toString('hex'),
+    BACKUP_KEY: crypto.randomBytes(24).toString('hex')
+  };
+  fs.mkdirSync(path.dirname(SECRETS_FILE), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(SECRETS_FILE, JSON.stringify(secrets, null, 2), { mode: 0o600 });
+  return secrets;
+}
+
+async function organizerToken(url, secrets) {
+  // A new workers.dev address and new secrets can take a little while to go live
+  for (let i = 0; i < 24; i++) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'adminLogin', username: secrets.ADMIN_USER, password: secrets.ADMIN_PASSWORD })
+      });
+      const data = await res.json();
+      if (data.token) return data.token;
+    } catch {}
+    await new Promise(r => setTimeout(r, 5000));
+  }
+  throw new Error('Worker deployed, but organizer sign-in is not answering yet. Re-run in a few minutes.');
 }
 
 async function main() {
-  // 1. Ensure wrangler is installed
-  if (!fs.existsSync(path.join(WORKER_DIR, 'node_modules', '.bin', 'wrangler'))) {
-    run('npm install');
+  if (!signedIn()) await login();
+  console.log('Signed in to Cloudflare');
+
+  let toml = fs.readFileSync(TOML, 'utf8');
+  if (toml.includes(PLACEHOLDER)) {
+    const find = () => {
+      const out = wrangler(['d1', 'list', '--json']);
+      return JSON.parse(out.slice(out.indexOf('['), out.lastIndexOf(']') + 1)).find(d => d.name === 'crictracker');
+    };
+    if (!find()) wrangler(['d1', 'create', 'crictracker']);
+    const db = find();
+    if (!db) throw new Error('D1 database was not created');
+    fs.writeFileSync(TOML, toml.replace(PLACEHOLDER, db.uuid));
+  }
+  wrangler(['d1', 'execute', 'crictracker', '--remote', '--file=schema.sql', '--yes']);
+  console.log('Database ready');
+
+  const out = wrangler(['deploy']);
+  const url = out.match(/https:\/\/[a-z0-9.-]+\.workers\.dev/i)?.[0];
+  if (!url) throw new Error(`Could not find the workers.dev URL:\n${out}`);
+  const secrets = loadSecrets();
+  for (const [name, value] of Object.entries(secrets)) wrangler(['secret', 'put', name], `${value}\n`);
+  console.log(`Worker live: ${url}`);
+
+  const token = await organizerToken(url, secrets);
+  const source = fs.readFileSync(CONFIG, 'utf8').match(/https:\/\/script\.google\.com\/[^'"]+/)?.[0];
+  if (source) {
+    execFileSync('node', ['scripts/migrate-from-sheets.mjs', `--source=${source}`, `--target=${url}`, `--token=${token}`], { cwd: ROOT, stdio: 'inherit' });
+  } else {
+    console.log('Site already uses Cloudflare, so Sheet data was not copied again');
   }
 
-  // 2. Check Cloudflare auth; open browser login if needed
-  let authed = false;
-  try {
-    const who = capture('npx wrangler whoami');
-    authed = /Account ID|You are logged in/i.test(who);
-  } catch (_) {}
-
-  if (!authed) {
-    console.log('\nOpening Cloudflare login in your browser...');
-    run('npx wrangler login');
+  if (process.argv.includes('--cutover')) {
+    fs.writeFileSync(CONFIG, `// Production API. This file is public: never put passwords or tokens here.\nconst CRICKET_API_URL = '${url}';\n`);
+    console.log('config.deploy.js now points at Cloudflare (commit and push to go live)');
   }
-
-  // 3. Create D1 database if wrangler.toml still has placeholder
-  let toml = fs.readFileSync(WRANGLER_TOML, 'utf8');
-  if (toml.includes('REPLACE_WITH_D1_DATABASE_ID')) {
-    console.log('\nCreating Cloudflare D1 database `crictracker`...');
-    let out = '';
-    try {
-      out = capture('npx wrangler d1 create crictracker');
-    } catch (e) {
-      // Already exists? Fetch list and look it up
-      const list = capture('npx wrangler d1 list --json');
-      const dbs = JSON.parse(list);
-      const found = dbs.find(d => d.name === 'crictracker');
-      if (!found) throw e;
-      out = `database_id = "${found.uuid}"`;
-    }
-    const m = out.match(/database_id\s*=\s*"([0-9a-f-]+)"/i) || out.match(/"uuid"\s*:\s*"([0-9a-f-]+)"/i);
-    if (!m) throw new Error(`Could not parse database_id from wrangler output:\n${out}`);
-    toml = toml.replace('REPLACE_WITH_D1_DATABASE_ID', m[1]);
-    fs.writeFileSync(WRANGLER_TOML, toml, 'utf8');
-    console.log(`Updated worker/wrangler.toml with database_id = "${m[1]}"`);
-  }
-
-  // 4. Apply D1 schema remotely
-  run('npx wrangler d1 execute crictracker --remote --file=schema.sql --yes');
-
-  // 5. Initial deploy (needed before secrets on brand-new workers)
-  console.log('\nDeploying Worker...');
-  const deployOut = capture('npx wrangler deploy');
-  console.log(deployOut);
-  const urlMatch = deployOut.match(/https:\/\/[a-z0-9.-]+\.workers\.dev/i);
-  if (!urlMatch) throw new Error('Could not detect deployed workers.dev URL');
-  const workerUrl = urlMatch[0];
-
-  // 6. Provision secrets
-  const adminUser = process.env.ADMIN_USER || 'durga';
-  const adminPassword = process.env.ADMIN_PASSWORD || 'petals';
-  const adminBypass = process.env.ADMIN_BYPASS || 'admin_009';
-  const sessionSecret = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
-  const backupKey = process.env.BACKUP_KEY || crypto.randomBytes(24).toString('hex');
-
-  putSecret('ADMIN_USER', adminUser);
-  putSecret('ADMIN_PASSWORD', adminPassword);
-  putSecret('ADMIN_BYPASS', adminBypass);
-  putSecret('SESSION_SECRET', sessionSecret);
-  putSecret('BACKUP_KEY', backupKey);
-
-  // 7. Migrate live Google Sheet data (read-only) & verify 100% parity
-  console.log('\nMigrating live Google Sheet snapshot into production D1...');
-  execSync(`node scripts/migrate-from-sheets.mjs --target=${workerUrl} --token=${adminBypass}`, {
-    cwd: ROOT,
-    stdio: 'inherit'
-  });
-
-  // 8. Optional frontend cutover
-  if (DO_CUTOVER) {
-    const deployCfg = path.join(ROOT, 'config.deploy.js');
-    fs.writeFileSync(deployCfg, `// Auto-updated by deploy-cloudflare.mjs\nconst CRICKET_API_URL = '${workerUrl}';\n`, 'utf8');
-    console.log(`\nUpdated config.deploy.js -> ${workerUrl}`);
-  }
-
-  console.log('\n============================================================');
-  console.log('CricTracker v2 LIVE on Cloudflare!');
-  console.log(`  Worker URL:  ${workerUrl}`);
-  console.log(`  Backup URL:  ${workerUrl}?action=exportBackup&key=${backupKey}`);
-  console.log(`  BACKUP_KEY:  ${backupKey}   (save this for backup/SheetSync.gs)`);
-  if (!DO_CUTOVER) {
-    console.log('\nTo switch the live frontend to this Worker:');
-    console.log(`  Update CRICKET_API_URL in config.deploy.js to '${workerUrl}' and git push.`);
-  }
-  console.log('============================================================\n');
+  console.log(`Organizer sign-in and backup key saved in ${SECRETS_FILE}`);
 }
 
 main().catch(err => {

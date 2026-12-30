@@ -224,3 +224,17 @@ test('Stats filter & sort preserve active sort key and filter Has Dues accuratel
   const searched = sandbox.applyStatsSortAndFilter(players);
   assert.deepEqual(Array.from(searched.map(p => p.name)), ['Rahul']);
 });
+
+test('organizer Stats cards render with dues, without crashing on odd names', () => {
+  const { sandbox } = loadAppSandbox();
+  vm.runInContext(`getAdminBypass = () => 'x'; escapeHtml = s => String(s);`, sandbox);
+  const html = sandbox.renderStatCard({ name: "D'Souza", playerId: 'p1', matches: 2, totalOwed: 500, totalPaid: 0, outstanding: 500 });
+  assert.ok(html.includes('data-stats-nudge="D&#39;Souza"'));
+  assert.ok(html.includes('data-stats-due="500"'));
+});
+
+test('app ships no organizer credentials', () => {
+  const { sandbox } = loadAppSandbox();
+  const gate = sandbox.getAdminGateConfig();
+  assert.equal(gate.user + gate.pass + gate.token, '');
+});

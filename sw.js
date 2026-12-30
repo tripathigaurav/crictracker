@@ -1,6 +1,6 @@
 // CricTracker service worker — cache same-origin static assets only (never API calls).
 // Bump CACHE_NAME when APP_VERSION changes in app.js.
-const CACHE_NAME = 'cric-v2.0.0';
+const CACHE_NAME = 'cric-v2.1.0';
 const PRECACHE = ['./', './index.html', './style.css', './manifest.json', './logo.png', './logo-192.png'];
 const NETWORK_FIRST = ['app.js', 'config.deploy.js', 'style.css', 'index.html'];
 

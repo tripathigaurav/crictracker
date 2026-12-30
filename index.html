@@ -8,8 +8,8 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>CricTracker</title>
   <link rel="manifest" href="manifest.json">
-  <link rel="icon" href="logo.png?v=2.0.0" type="image/png">
-  <link rel="apple-touch-icon" href="logo.png?v=2.0.0">
+  <link rel="icon" href="logo.png?v=2.1.0" type="image/png">
+  <link rel="apple-touch-icon" href="logo.png?v=2.1.0">
 
   <!-- Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -89,7 +89,7 @@
   <div id="splash" class="splash" role="status" aria-live="polite" aria-label="Loading CricTracker">
     <div class="splash-bg"></div>
     <div class="splash-inner">
-      <img class="splash-logo app-logo" src="logo.png?v=2.0.0" width="72" height="72" alt="">
+      <img class="splash-logo app-logo" src="logo.png?v=2.1.0" width="72" height="72" alt="">
       <div class="splash-title">CricTracker</div>
       <div class="splash-tagline">Weekend cricket, sorted</div>
       <div class="splash-loader" aria-hidden="true"><span></span><span></span><span></span></div>
@@ -105,16 +105,13 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-back"/></svg>
       </button>
       <button type="button" class="top-bar-brand" onclick="goHome()" aria-label="CricTracker home">
-        <img class="brand-logo app-logo" src="logo.png?v=2.0.0" width="26" height="26" alt="">
+        <img class="brand-logo app-logo" src="logo.png?v=2.1.0" width="26" height="26" alt="">
         <span id="page-title" class="top-bar-title"><span id="page-title-text">CricTracker</span></span>
       </button>
       <div class="top-bar-actions">
-        <span id="readonly-pill" class="readonly-pill" style="display:none" title="Player link — check in &amp; tap ✓ when you've paid">
-          <svg viewBox="0 0 24 24" aria-hidden="true" width="12" height="12"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 15v-2h2v2h-2zm0-4V7h2v6h-2z" fill="currentColor"/></svg>
-          Player
-        </span>
+        <span id="readonly-pill" class="readonly-pill" title="You are in player view">Player</span>
         <span id="mode-badge" class="mode-badge" style="display:none"></span>
-        <button id="btn-admin" type="button" class="btn-admin-top" onclick="openAdminModal()" title="Organizer login" aria-label="Organizer login">Organizer</button>
+        <button id="btn-admin" type="button" class="btn-admin-top btn-admin-active" onclick="openAdminModal()" title="Organizer options" aria-label="Organizer options" style="display:none">Organizer</button>
         <button id="btn-info" type="button" class="btn-icon" onclick="openInfoModal()" title="About" aria-label="About CricTracker">
           <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-info"/></svg>
         </button>
@@ -144,7 +141,7 @@
               <span class="hero-icon hero-glove">🧤</span>
             </div>
             <p class="home-hero-title">Your matches</p>
-            <p class="home-hero-sub">Split ground cost · Mark who's paid · Share with the squad</p>
+            <p class="home-hero-sub" id="home-hero-sub">Tap a match to check in or mark your payment</p>
           </div>
         </div>
         <div id="home-filter-bar" class="filter-pills" style="display:none" role="tablist" aria-label="Filter matches">
@@ -154,10 +151,11 @@
         </div>
         <div id="match-list" class="card-list"></div>
         <div id="no-matches" class="empty-state" style="display:none">
-          <img class="empty-logo app-logo" src="logo.png?v=2.0.0" width="96" height="96" alt="">
+          <img class="empty-logo app-logo" src="logo.png?v=2.1.0" width="96" height="96" alt="">
           <h3>🏟️ No matches on the pitch</h3>
           <p>🏏 Matches appear here once an organizer creates one</p>
         </div>
+        <button type="button" id="home-organizer-link" class="me-link home-organizer-link" onclick="openAdminModal()">Running the match? Organizer sign-in</button>
         <button id="fab-new-match" class="fab" onclick="navigate('#/new')" aria-label="New Match" style="display:none">
           <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-plus"/></svg>
           New Match
@@ -220,6 +218,9 @@
 
           <div id="match-access-hint" class="match-access-hint"></div>
 
+          <!-- Player: who am I, what do I owe -->
+          <div id="me-card" class="me-card" style="display:none"></div>
+
           <!-- Organizer bank-check reconciliation strip (shown when players marked paid) -->
           <div id="reconcile-bar" class="reconcile-bar" style="display:none"></div>
 
@@ -244,7 +245,7 @@
           </div>
 
           <!-- Add player row -->
-          <div class="section-block">
+          <div class="section-block" id="checkin-block">
             <div class="section-label">
               <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-users"/></svg>
               Check-in Players
@@ -348,7 +349,7 @@
         <div id="stats-loading" class="loading">Loading</div>
         <div id="stats-table-wrap"></div>
         <div id="no-stats" class="empty-state" style="display:none">
-          <img class="empty-logo app-logo" src="logo.png?v=2.0.0" width="96" height="96" alt="">
+          <img class="empty-logo app-logo" src="logo.png?v=2.1.0" width="96" height="96" alt="">
           <h3>No player data yet</h3>
           <p>Stats will appear after matches are played</p>
         </div>
@@ -361,7 +362,7 @@
       <div class="modal-card info-modal-card">
         <div class="info-modal-header">
           <div class="info-logo">
-            <img class="app-logo" src="logo.png?v=2.0.0" width="48" height="48" alt="">
+            <img class="app-logo" src="logo.png?v=2.1.0" width="48" height="48" alt="">
           </div>
           <h3 id="info-modal-title">CricTracker</h3>
           <p class="info-version" id="info-version"></p>
@@ -396,6 +397,7 @@
           </div>
         </div>
         <button type="button" id="btn-export-backup" class="btn btn-secondary btn-block" style="display:none;margin-bottom:8px" onclick="downloadBackupExport()">Download backup (JSON)</button>
+        <button type="button" id="btn-info-organizer" class="btn btn-secondary btn-block" style="margin-bottom:8px" onclick="closeInfoModal();openAdminModal()">Organizer sign-in</button>
         <button type="button" class="btn btn-ghost btn-block" onclick="closeInfoModal()">Close</button>
       </div>
     </dialog>
@@ -428,7 +430,8 @@
           </div>
         </div>
         <div id="admin-logged-in" style="display:none">
-          <p class="input-hint">Organizer mode — stays signed in on this device until you log out.</p>
+          <p class="input-hint">You are signed in as organizer on this device. Match links you share always open in player view.</p>
+          <button type="button" class="btn btn-secondary btn-block" style="margin-bottom:12px" onclick="copyOrganizerLink()">Copy organizer sign-in link</button>
           <div class="modal-actions">
             <button type="button" class="btn btn-ghost" onclick="closeAdminModal()">Close</button>
             <button type="button" class="btn btn-danger" onclick="logoutAdmin()">Log out</button>

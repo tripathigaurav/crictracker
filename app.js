@@ -2,7 +2,7 @@
 // CricTracker — Frontend App
 // ============================================================
 
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.1.0';
 
 function haptic(pattern) {
   try { if (navigator.vibrate) navigator.vibrate(pattern); } catch (e) {}
@@ -164,25 +164,159 @@ function getAdminBypass() {
 }
 
 function updateAdminButton() {
-  const btn = document.getElementById('btn-admin');
-  if (!btn) return;
-  if (getAdminBypass()) {
-    btn.style.display = '';
-    btn.textContent = 'Organizer ✓';
-    btn.classList.add('btn-admin-active');
-    btn.title = 'Organizer — tap to log out';
-    btn.setAttribute('aria-label', 'Organizer logged in');
-  } else {
-    btn.style.display = '';
-    btn.textContent = 'Organizer';
-    btn.classList.remove('btn-admin-active');
-    btn.title = 'Organizer login';
-    btn.setAttribute('aria-label', 'Organizer login');
+  const isOrganizer = !!getAdminBypass();
+  const show = (id, on) => {
+    const el = document.getElementById(id);
+    if (el) el.style.display = on ? '' : 'none';
+  };
+  show('btn-admin', isOrganizer);
+  show('readonly-pill', !isOrganizer);
+  show('home-organizer-link', !isOrganizer);
+  show('btn-info-organizer', !isOrganizer);
+  show('btn-export-backup', isOrganizer);
+
+  const sub = document.getElementById('home-hero-sub');
+  if (sub) {
+    sub.textContent = isOrganizer
+      ? 'Create matches, split the cost, confirm payments'
+      : 'Tap a match to check in or mark your payment';
   }
   updateStatsAddPlayerVisibility();
   updateNewMatchFabVisibility();
-  const exportBtn = document.getElementById('btn-export-backup');
-  if (exportBtn) exportBtn.style.display = getAdminBypass() ? '' : 'none';
+}
+
+function getOrganizerUrl() {
+  return `${window.location.origin}${window.location.pathname}#/organizer`;
+}
+
+async function copyOrganizerLink() {
+  try {
+    await navigator.clipboard.writeText(getOrganizerUrl());
+    showToast('Organizer link copied! It still asks for the password');
+  } catch (e) {
+    showToast('Could not copy link', 'error');
+  }
+}
+
+// --- "Which player am I?" (remembered on this device) ---
+const MY_NAME_KEY = 'my_player_name';
+
+function getMyName() {
+  try { return localStorage.getItem(MY_NAME_KEY) || ''; } catch (e) { return ''; }
+}
+
+function setMyName(name) {
+  try {
+    if (name) localStorage.setItem(MY_NAME_KEY, name);
+    else localStorage.removeItem(MY_NAME_KEY);
+  } catch (e) {}
+  if (_currentMatch) {
+    renderMeCard(_currentMatch);
+    renderPlayerList(_currentMatch);
+  }
+}
+
+function isMe(name) {
+  const mine = normalizePlayerKey(getMyName());
+  return !!mine && normalizePlayerKey(name) === mine;
+}
+
+function renderMeCard(match) {
+  const card = document.getElementById('me-card');
+  if (!card) return;
+  if (_canWrite || !match) {
+    card.style.display = 'none';
+    card.innerHTML = '';
+    return;
+  }
+  card.style.display = '';
+
+  const players = match.players || [];
+  const myName = getMyName();
+  const me = players.find(p => isMe(p.name));
+
+  if (!me && !myName) {
+    const chips = [...players]
+      .sort((x, y) => x.name.localeCompare(y.name))
+      .map(p => `<button type="button" class="picker-chip" data-me-pick="${escapeAttr(p.name)}">${escapeHtml(p.name)}</button>`)
+      .join('');
+    card.innerHTML = `
+      <div class="me-title">${players.length ? 'Which one is you?' : 'Playing this match?'}</div>
+      <div class="me-sub">${players.length ? 'Tap your name to see your share. This phone will remember it.' : 'Add your name to check in.'}</div>
+      ${chips ? `<div class="me-chips">${chips}</div>` : ''}
+      <button type="button" class="me-link" data-me-action="add">${players.length ? "I'm not on the list" : 'Add my name'}</button>`;
+    return;
+  }
+
+  const change = '<button type="button" class="me-link" data-me-action="change">Not you?</button>';
+  if (!me) {
+    card.innerHTML = `
+      <div class="me-title">Hi ${escapeHtml(myName)}</div>
+      <div class="me-sub">You're not checked in for this match.</div>
+      <button type="button" class="btn btn-primary btn-block" data-me-action="checkin">Check me in</button>
+      ${change}`;
+    return;
+  }
+
+  let sub, action = '';
+  const status = getPlayerPaymentStatus(match, me);
+  if (!match.totalCost) {
+    sub = "You're checked in. The organizer hasn't set the cost yet.";
+  } else if (status === 'verified') {
+    sub = `₹${getPlayerOwed(match, me)} paid and confirmed. You're all set.`;
+  } else if (status === 'claimed') {
+    sub = `You marked ₹${me.claimedAmount || getPlayerDue(match, me)} as paid. Waiting for the organizer to confirm.`;
+    action = '<button type="button" class="btn btn-secondary btn-block" data-me-action="pay">Undo, I haven\'t paid</button>';
+  } else {
+    const due = getPlayerDue(match, me);
+    sub = me.rejected
+      ? `The organizer couldn't find your ₹${due}. Please check and mark it again.`
+      : status === 'partial'
+        ? `₹${getPlayerVerifiedPaid(match, me)} confirmed, ₹${due} left to pay.`
+        : `Your share is ₹${due}. Pay first, then tap below.`;
+    action = `<button type="button" class="btn btn-primary btn-block" data-me-action="pay">I've paid ₹${due}</button>`;
+  }
+  card.innerHTML = `
+    <div class="me-title">Hi ${escapeHtml(me.name)}</div>
+    <div class="me-sub">${escapeHtml(sub)}</div>
+    ${action}
+    ${change}`;
+}
+
+function showPlayerCheckin() {
+  const block = document.getElementById('checkin-block');
+  if (!block) return;
+  block.dataset.open = 'true';
+  updateCheckinVisibility(_currentMatch);
+  block.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  document.getElementById('checkin-name')?.focus();
+}
+
+// Once the cost is set, players only need the check-in box if they ask for it
+function updateCheckinVisibility(match) {
+  const block = document.getElementById('checkin-block');
+  if (!block) return;
+  const show = _canWrite || !(match?.totalCost > 0) || block.dataset.open === 'true';
+  block.style.display = show ? '' : 'none';
+}
+
+async function handleMeCardClick(e) {
+  const pick = e.target.closest('[data-me-pick]');
+  if (pick) return setMyName(pick.dataset.mePick);
+  const btn = e.target.closest('[data-me-action]');
+  if (!btn || !_currentMatch) return;
+  const action = btn.dataset.meAction;
+  if (action === 'change') return setMyName('');
+  if (action === 'add') return showPlayerCheckin();
+  if (action === 'checkin') {
+    const input = document.getElementById('checkin-name');
+    if (input) input.value = getMyName();
+    return handleCheckIn();
+  }
+  if (action === 'pay') {
+    const me = _currentMatch.players.find(p => isMe(p.name));
+    if (me) handlePlayerRowTap(null, me.name);
+  }
 }
 
 function updateStatsAddPlayerVisibility() {
@@ -242,14 +376,13 @@ function clearAdminLoginError() {
   if (passInput) passInput.classList.remove('input-error');
 }
 
+// Only legacy Apps Script configs define these. With the Worker, sign-in is checked on the server.
 function getAdminGateConfig() {
-  const user = (typeof CRICKET_ADMIN_USER !== 'undefined' && CRICKET_ADMIN_USER)
-    ? CRICKET_ADMIN_USER : 'durga';
-  const pass = (typeof CRICKET_ADMIN_PASSWORD !== 'undefined' && CRICKET_ADMIN_PASSWORD)
-    ? CRICKET_ADMIN_PASSWORD : 'petals';
-  const token = (typeof CRICKET_ADMIN_TOKEN !== 'undefined' && CRICKET_ADMIN_TOKEN)
-    ? CRICKET_ADMIN_TOKEN : 'admin_009';
-  return { user, pass, token };
+  return {
+    user: (typeof CRICKET_ADMIN_USER !== 'undefined' && CRICKET_ADMIN_USER) || '',
+    pass: (typeof CRICKET_ADMIN_PASSWORD !== 'undefined' && CRICKET_ADMIN_PASSWORD) || '',
+    token: (typeof CRICKET_ADMIN_TOKEN !== 'undefined' && CRICKET_ADMIN_TOKEN) || ''
+  };
 }
 
 function finishAdminLogin(token) {
@@ -294,8 +427,8 @@ async function submitAdminLogin() {
     setBtnBusy(btn, false, 'Logging in…', 'Log in');
   }
 
-  const userOk = username.toLowerCase() === gate.user.toLowerCase();
-  const passOk = password.toLowerCase() === gate.pass.toLowerCase();
+  const userOk = !!gate.user && username.toLowerCase() === gate.user.toLowerCase();
+  const passOk = !!gate.pass && password.toLowerCase() === gate.pass.toLowerCase();
 
   function failLogin(message, highlight = 'both') {
     endLoginBusy();
@@ -354,14 +487,14 @@ async function submitAdminLogin() {
 }
 
 function logoutAdmin() {
-  if (!confirm('Log out of organizer mode?\n\nYou can sign in again anytime via the Organizer button at the top.')) {
+  if (!confirm('Log out of organizer mode?\n\nYou can sign in again with your organizer link.')) {
     return;
   }
   clearAdminBypass();
   updateModeBadge();
   updateAdminButton();
   closeAdminModal();
-  showToast('Logged out — tap Organizer at the top to sign in again');
+  showToast('Signed out — you are now in player view');
   const hash = window.location.hash || '#/';
   if (hash === '#/stats' || hash === '#/new') {
     navigate('#/');
@@ -590,6 +723,10 @@ function resetMatchViewState() {
   if (reconcileBar) { reconcileBar.style.display = 'none'; reconcileBar.innerHTML = ''; }
   const tallyStrip = document.getElementById('pay-tally-strip');
   if (tallyStrip) { tallyStrip.style.display = 'none'; tallyStrip.innerHTML = ''; }
+  const meCard = document.getElementById('me-card');
+  if (meCard) { meCard.style.display = 'none'; meCard.innerHTML = ''; }
+  const checkinBlock = document.getElementById('checkin-block');
+  if (checkinBlock) checkinBlock.dataset.open = '';
   closePayConfirmModal();
 }
 
@@ -639,9 +776,16 @@ async function handleRoute() {
       activeView = document.getElementById('view-home');
       activeView.style.display = '';
       loadMatches();
+    } else if (hash === '#/organizer') {
+      activeView = document.getElementById('view-home');
+      activeView.style.display = '';
+      loadMatches();
+      history.replaceState(null, '', '#/');
+      if (getAdminBypass()) showToast('You are already signed in as organizer');
+      else openAdminModal();
     } else if (hash === '#/new') {
       if (!getAdminBypass()) {
-        showToast('Organizer login required — tap Organizer at the top', 'error');
+        showToast('Only organizers can do this — sign in first', 'error');
         activeView = document.getElementById('view-home');
         activeView.style.display = '';
         loadMatches();
@@ -799,6 +943,8 @@ window.addEventListener('DOMContentLoaded', () => {
 
 // --- Event Delegation (replaces inline onclick for security) ---
 function setupEventDelegation() {
+  document.getElementById('me-card')?.addEventListener('click', handleMeCardClick);
+
   const reconcileBar = document.getElementById('reconcile-bar');
   if (reconcileBar) {
     reconcileBar.addEventListener('click', (e) => {
@@ -887,6 +1033,11 @@ function setupEventDelegation() {
   const statsWrap = document.getElementById('stats-table-wrap');
   if (statsWrap) {
     statsWrap.addEventListener('click', (e) => {
+      const nudge = e.target.closest('[data-stats-nudge]');
+      if (nudge) {
+        nudgeStatsDuePlayer(nudge.dataset.statsNudge, nudge.dataset.statsDue);
+        return;
+      }
       const expandBtn = e.target.closest('.stat-expand-btn');
       if (expandBtn) {
         const card = expandBtn.closest('.stat-card');
@@ -1345,7 +1496,7 @@ function renderMatchList(matches, listEl, emptyEl) {
       const statusBadge = allPaid
         ? `<span class="match-card-settled">All settled</span>`
         : hasCost
-          ? `<span class="match-card-status status-locked">${m.paidCount > 0 ? 'Collecting' : 'Awaiting payment'}</span>${verifyPill}`
+          ? `<span class="match-card-status status-locked">${m.paidCount > 0 || m.paidAmount > 0 ? 'Collecting' : 'Awaiting payment'}</span>${verifyPill}`
           : isCheckin
             ? `<span class="match-card-status status-checkin">${m.playerCount} at crease</span>`
             : `<span class="match-card-status status-checkin">Awaiting players</span>`;
@@ -1399,7 +1550,7 @@ function getSelectedAccent() {
 }
 
 async function handleCreateMatch(btn) {
-  if (!getAdminBypass()) return showToast('Organizer login required — tap Organizer at the top', 'error');
+  if (!getAdminBypass()) return showToast('Only organizers can do this — sign in first', 'error');
 
   const date = document.getElementById('match-date').value;
   const payToRaw = document.getElementById('pay-upi').value.trim();
@@ -1628,6 +1779,8 @@ function applyMatchData(match, matchId) {
     badge.style.display = match.players.length > 0 ? '' : 'none';
   }
 
+  renderMeCard(match);
+  updateCheckinVisibility(match);
   renderPlayerList(match);
   updateSummary(match);
 
@@ -1659,7 +1812,7 @@ function updateCostSectionUI(match) {
     section.style.display = section.dataset.editing === 'true' ? '' : 'none';
     if (editBtn) editBtn.style.display = (_canWrite && section.style.display === 'none') ? '' : 'none';
   } else {
-    section.style.display = '';
+    section.style.display = _canWrite ? '' : 'none';
     section.dataset.editing = '';
     if (editBtn) editBtn.style.display = 'none';
   }
@@ -1726,17 +1879,14 @@ function updateSplitDoneButton(match) {
 }
 
 function applyReadOnlyUI() {
-  const pill = document.getElementById('readonly-pill');
-  if (pill) pill.style.display = _canWrite ? 'none' : '';
-
   const hint = document.getElementById('match-access-hint');
   if (hint) {
     if (getAdminBypass()) {
-      hint.textContent = 'Organizer mode — you can edit this match';
+      hint.textContent = 'Organizer view — tap a player to confirm their payment';
       hint.className = 'match-access-hint hint-admin';
+      hint.style.display = '';
     } else {
-      hint.textContent = 'Player mode — tap ✓ when paid; tap again to undo';
-      hint.className = 'match-access-hint hint-player';
+      hint.style.display = 'none';
     }
   }
 
@@ -2172,8 +2322,7 @@ function renderPlayerList(match) {
       } else if (isPartial) {
         subHtml = `<span class="player-sub sub-partial">₹${verifiedPaid} confirmed · ₹${due} left</span>`;
       } else if (isRejected) {
-        const reason = p.rejectedNote ? `Not received (${p.rejectedNote}) — recheck` : 'Not received — please recheck payment';
-        subHtml = `<span class="player-sub sub-rejected">${escapeHtml(reason)}</span>`;
+        subHtml = '<span class="player-sub sub-rejected">Not received yet, please recheck</span>';
       } else if (isVerified && p.credit > 0) {
         subHtml = `<span class="player-sub sub-credit">Confirmed · ₹${p.credit} credit</span>`;
       }
@@ -2199,7 +2348,8 @@ function renderPlayerList(match) {
       isClaimed ? 'claimed' : '',
       isPartial ? 'partial' : '',
       isRejected ? 'rejected' : '',
-      exactEdit ? 'player-item-exact' : ''
+      exactEdit ? 'player-item-exact' : '',
+      !_canWrite && isMe(p.name) ? 'is-me' : ''
     ].filter(Boolean).join(' ');
 
     const checkIcon = !hasCost ? '✓' : isVerified ? '✓' : isClaimed ? '⏳' : '';
@@ -2213,7 +2363,7 @@ function renderPlayerList(match) {
            style="animation-delay:${Math.min(i, 12) * 35}ms">
         <div class="player-checkbox ${hasCost ? '' : 'checked-in'}">${checkIcon}</div>
         <div class="player-main">
-          <span class="player-name ${getAdminBypass() ? 'player-name-editable' : ''}" title="${getAdminBypass() ? 'Tap to rename' : escapeAttr(p.name)}" data-rename-name="${escapeAttr(p.name)}" data-rename-id="${escapeAttr(p.playerId || '')}">${escapeHtml(p.name)}</span>
+          <span class="player-name ${getAdminBypass() ? 'player-name-editable' : ''}" title="${getAdminBypass() ? 'Tap to rename' : escapeAttr(p.name)}" data-rename-name="${escapeAttr(p.name)}" data-rename-id="${escapeAttr(p.playerId || '')}">${escapeHtml(p.name)}${!_canWrite && isMe(p.name) ? ' <span class="me-tag">you</span>' : ''}</span>
           ${subHtml}
         </div>
         <div class="player-right">
@@ -2533,7 +2683,7 @@ function removePickerTag(key) {
 let _renameTarget = { name: '', playerId: '' };
 
 function openRenameModal(name, playerId) {
-  if (!getAdminBypass()) return showToast('Organizer login required — tap Organizer at the top', 'error');
+  if (!getAdminBypass()) return showToast('Only organizers can do this — sign in first', 'error');
   _renameTarget = { name, playerId: playerId || '' };
   const modal = document.getElementById('rename-modal');
   const input = document.getElementById('rename-input');
@@ -2596,7 +2746,7 @@ async function handleDeletePlayer(playerId, name) {
   if (!confirm(`Remove "${name}" from the roster?\nOnly works if they have no match history.`)) return;
 
   const token = getAdminBypass();
-  if (!token) return showToast('Organizer login required — tap Organizer at the top', 'error');
+  if (!token) return showToast('Only organizers can do this — sign in first', 'error');
 
   setAppBusy(true, 'Removing from roster…');
   try {
@@ -2617,7 +2767,7 @@ async function deletePlayerFromRenameModal() {
   if (!confirm(`Remove "${_renameTarget.name}" from the roster?\nOnly works if they have no match history.`)) return;
 
   const token = getAdminBypass();
-  if (!token) return showToast('Organizer login required — tap Organizer at the top', 'error');
+  if (!token) return showToast('Only organizers can do this — sign in first', 'error');
 
   const deleteBtn = document.getElementById('rename-delete-btn');
   setBtnBusy(deleteBtn, true, 'Deleting…', 'Delete from roster');
@@ -2785,7 +2935,7 @@ async function handleDeleteMatch() {
   if (!confirm(msg)) return;
 
   const token = getAuthToken(currentMatchId);
-  if (!token) return showToast('Organizer login required — tap Organizer at the top', 'error');
+  if (!token) return showToast('Only organizers can do this — sign in first', 'error');
 
   setAppBusy(true, 'Deleting match…');
   let data;
@@ -2892,6 +3042,7 @@ function applyMatchUpdateFromAction(data, playerName, fallbackMutate) {
     if (player && fallbackMutate) fallbackMutate(player);
     renderPayTallyStrip(_currentMatch);
     renderReconcileBar(_currentMatch);
+    renderMeCard(_currentMatch);
     renderPlayerList(_currentMatch);
     updateSummary(_currentMatch);
   }
@@ -3122,12 +3273,11 @@ function setStatsSearch(query) {
 function nudgeStatsDuePlayer(name, amount) {
   const amt = Math.round(Number(amount) || 0);
   if (!name || amt <= 0) return;
-  const msg = `Hey ${name}, friendly reminder — ₹${amt} is still pending for cricket. Please share once done. Thanks!`;
-  const url = `https://wa.me/?text=${encodeURIComponent(msg)}`;
-  const win = window.open(url, '_blank', 'noopener');
-  if (!win) {
-    copyText(msg, `Reminder copied for ${name}`);
-  }
+  const link = window.location.origin + window.location.pathname;
+  openWhatsAppOrCopy(
+    `Hi ${name}, quick reminder: ₹${amt} is pending for cricket. Once paid, mark it here: ${link}`,
+    `Reminder for ${name} copied!`
+  );
 }
 
 function setStatsFilter(filter) {
@@ -3287,7 +3437,7 @@ function renderStatCard(p, index = 0) {
   const adminHtml = isAdmin ? `
         <div class="stat-card-actions">
           <button type="button" class="stat-action-btn" title="Rename or remove player" data-rename-name="${escapeAttr(p.name)}" data-rename-id="${escapeAttr(p.playerId || '')}">✎</button>
-          ${p.outstanding > 0 ? `<button type="button" class="row-nudge-btn" title="Remind on WhatsApp" onclick="event.stopPropagation();nudgeStatsDuePlayer('${escapeJsAttr(p.name)}',${Number(p.outstanding) || 0})">Remind</button>` : ''}
+          ${p.outstanding > 0 ? `<button type="button" class="btn-nudge-player" data-stats-nudge="${escapeAttr(p.name)}" data-stats-due="${Number(p.outstanding) || 0}">Remind</button>` : ''}
         </div>` : '';
   const expandable = p.playerId && p.matches > 0;
   const expandBtn = expandable ? `<button type="button" class="stat-expand-btn" data-player-id="${escapeAttr(p.playerId)}" title="Match history">▶</button>` : '';
@@ -3421,7 +3571,7 @@ function toggleAddPlayerForm() {
 let _addPlayerPending = false;
 
 async function submitAddPlayer() {
-  if (!getAdminBypass()) return showToast('Organizer login required — tap Organizer at the top', 'error');
+  if (!getAdminBypass()) return showToast('Only organizers can do this — sign in first', 'error');
   if (_addPlayerPending) return;
   const input = document.getElementById('add-player-input');
   const btn = document.getElementById('btn-add-player-submit');

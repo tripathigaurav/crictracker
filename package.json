@@ -1,6 +1,6 @@
 {
   "name": "cricket",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "description": "CricTracker — weekend cricket payment tracker",
   "scripts": {
@@ -9,6 +9,7 @@
     "test:frontend": "node --test test/frontend-state.test.mjs",
     "test:v2": "node --test test/worker-api.test.mjs test/frontend-state.test.mjs",
     "dev:local": "node scripts/dev-local.mjs",
+    "seed:demo": "node scripts/seed-demo.mjs",
     "deploy:cloudflare": "node scripts/deploy-cloudflare.mjs",
     "migrate:dry-run": "node scripts/migrate-from-sheets.mjs --dry-run",
     "test:split": "node test/exact-split.js",
