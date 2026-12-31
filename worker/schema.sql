@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS match_players (
   player_id TEXT NOT NULL,
   amount_owed REAL NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
+  is_fixed INTEGER NOT NULL DEFAULT 0, -- 1 = organizer set this amount; others split the rest
   PRIMARY KEY (match_id, player_id),
   FOREIGN KEY (match_id) REFERENCES matches(id) ON DELETE CASCADE,
   FOREIGN KEY (player_id) REFERENCES players(id) ON DELETE RESTRICT

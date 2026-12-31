@@ -238,3 +238,19 @@ test('app ships no organizer credentials', () => {
   const gate = sandbox.getAdminGateConfig();
   assert.equal(gate.user + gate.pass + gate.token, '');
 });
+
+test('adjusted share maths and WhatsApp text', () => {
+  const { sandbox } = loadAppSandbox();
+  const match = {
+    matchId: 'm', date: '2026-12-31', payTo: 'Gaurav', totalCost: 4000, splitMode: 'equal', perPlayerCost: 423,
+    players: [{ name: 'Half', amountOwed: 200, fixed: true, due: 200 },
+      ...Array.from({ length: 9 }, (_, i) => ({ name: `P${i}`, amountOwed: 423, due: 423 }))]
+  };
+  assert.equal(sandbox.expectedPerPlayer(match), 423);
+  assert.equal(sandbox.halfShare(match), 200);
+  assert.equal(sandbox.getPlayerOwed(match, match.players[0]), 200);
+  assert.equal(sandbox.isSplitStale(match), false);
+  const share = sandbox.buildShareContent(match).msg;
+  assert.ok(share.includes('₹423 per player'));
+  assert.ok(share.includes('Different share: Half ₹200'));
+});

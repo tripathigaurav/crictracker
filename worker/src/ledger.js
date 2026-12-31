@@ -28,6 +28,13 @@ export function computeEqualPerPlayer(totalCost, playerCount) {
   return Math.ceil(total / count);
 }
 
+/** Players with a fixed amount pay exactly that; everyone else splits what is left. */
+export function computeSharedAmount(totalCost, rows) {
+  const fixed = rows.filter(r => r.is_fixed);
+  const fixedSum = fixed.reduce((s, r) => s + (Number(r.amount_owed) || 0), 0);
+  return computeEqualPerPlayer(round2(totalCost - fixedSum), rows.length - fixed.length);
+}
+
 /**
  * Derive a player's current balance & state from their amount_owed and
  * chronological payment_events rows for a single match.

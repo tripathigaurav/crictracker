@@ -384,3 +384,57 @@ test('backup export authorization, snapshot import idempotency & balance parity'
     db.close();
   }
 });
+
+test('adjusted share: one player pays half, everyone else splits the rest', async () => {
+  const { db, get, post, login } = makeHarness();
+  try {
+    const token = await login();
+    const { data: created } = await post({ action: 'createMatch', date: '2026-12-31', payTo: 'Gaurav', payToUPI: 'g@ybl' }, token);
+    const matchId = created.matchId;
+    const names = Array.from({ length: 10 }, (_, i) => `P${i}`);
+    await post({ action: 'checkInBatch', matchId, playerNames: names });
+    await post({ action: 'lockMatch', matchId, totalCost: 4000 }, token);
+    const load = async () => (await get('match', { id: matchId })).data.match;
+    const owed = (m, n) => m.players.find(p => p.name === n).amountOwed;
+    const set = (playerName, amountOwed, t = token) => post({ action: 'setPlayerAmount', matchId, playerName, amountOwed }, t);
+
+    assert.ok((await set('P0', 200, null)).data.error, 'players cannot change amounts');
+
+    await set('P0', 200);
+    let m = await load();
+    assert.equal(owed(m, 'P0'), 200);
+    assert.equal(owed(m, 'P1'), 423);
+    assert.equal(m.perPlayerCost, 423);
+    assert.equal(m.players.find(p => p.name === 'P0').fixed, true);
+
+    // Fixed amount survives a late player, a removal and a new total
+    await post({ action: 'checkIn', matchId, playerName: 'Late' }, token);
+    m = await load();
+    assert.equal(owed(m, 'P0'), 200);
+    assert.equal(owed(m, 'Late'), 380);
+    await post({ action: 'removePlayer', matchId, playerName: 'Late' }, token);
+    await post({ action: 'lockMatch', matchId, totalCost: 5000 }, token);
+    m = await load();
+    assert.equal(owed(m, 'P0'), 200);
+    assert.equal(owed(m, 'P1'), 534);
+
+    assert.match((await set('P1', 4900)).data.error, /more than/);
+    assert.match((await post({ action: 'lockMatch', matchId, totalCost: 100 }, token)).data.error, /Lower or reset/);
+    assert.equal((await get('matches')).data.matches[0].fixedCount, 1);
+
+    // Someone who already paid the old amount shows only the difference
+    await post({ action: 'verifyPaid', matchId, playerName: 'P2' }, token);
+    await set('P3', 100);
+    m = await load();
+    const p2 = m.players.find(p => p.name === 'P2');
+    assert.equal(p2.paymentStatus, 'partial');
+    assert.equal(p2.due, m.perPlayerCost - 534);
+
+    await set('P0', null);
+    await set('P3', null);
+    m = await load();
+    assert.ok(m.players.every(p => !p.fixed && p.amountOwed === 500));
+  } finally {
+    db.close();
+  }
+});

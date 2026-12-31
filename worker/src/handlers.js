@@ -17,6 +17,7 @@ import {
   round2,
   normalizeSplitMode,
   computeEqualPerPlayer,
+  computeSharedAmount,
   derivePlayerPaymentState,
   deriveMatchSummary
 } from './ledger.js';
@@ -71,7 +72,7 @@ async function loadMatchDetail(db, matchId) {
   if (!matchRow) return null;
 
   const mpRes = await db.prepare(`
-    SELECT mp.player_id, mp.amount_owed, mp.created_at, p.name
+    SELECT mp.player_id, mp.amount_owed, mp.is_fixed, mp.created_at, p.name
     FROM match_players mp
     JOIN players p ON p.id = mp.player_id
     WHERE mp.match_id = ?
@@ -97,6 +98,7 @@ async function loadMatchDetail(db, matchId) {
     return {
       name: row.name,
       playerId: row.player_id,
+      fixed: !!row.is_fixed,
       ...state
     };
   });
@@ -134,24 +136,27 @@ async function loadMatchDetail(db, matchId) {
   };
 }
 
+async function getSplitRows(db, matchId) {
+  const res = await db.prepare('SELECT player_id, amount_owed, is_fixed FROM match_players WHERE match_id = ?').bind(matchId).all();
+  return res.results || [];
+}
+
 async function recomputeEqualSplit(db, matchId, totalCost) {
-  const mpRes = await db.prepare('SELECT player_id FROM match_players WHERE match_id = ?').bind(matchId).all();
-  const rows = mpRes.results || [];
-  const count = rows.length;
-  const perPlayer = computeEqualPerPlayer(totalCost, count);
+  const rows = await getSplitRows(db, matchId);
+  const perPlayer = computeSharedAmount(totalCost, rows);
 
   const stmts = [
     db.prepare('UPDATE matches SET total_cost = ?, per_player_cost = ?, split_mode = ? WHERE id = ?')
       .bind(totalCost, perPlayer, 'equal', matchId)
   ];
-  if (count > 0) {
+  if (rows.length > 0) {
     stmts.push(
-      db.prepare('UPDATE match_players SET amount_owed = ? WHERE match_id = ?')
+      db.prepare('UPDATE match_players SET amount_owed = ? WHERE match_id = ? AND is_fixed = 0')
         .bind(perPlayer, matchId)
     );
   }
   await db.batch(stmts);
-  return { perPlayerCost: perPlayer, playerCount: count };
+  return { perPlayerCost: perPlayer, playerCount: rows.length };
 }
 
 async function findMatchPlayer(db, matchId, playerName, playerId) {
@@ -188,7 +193,7 @@ async function getPlayerEventsForMatch(db, matchId, playerId) {
 export async function handleGetMatches(db) {
   const [matchesRes, mpRes, evRes] = await db.batch([
     db.prepare('SELECT * FROM matches ORDER BY date DESC, created_at DESC'),
-    db.prepare('SELECT match_id, player_id, amount_owed FROM match_players'),
+    db.prepare('SELECT match_id, player_id, amount_owed, is_fixed FROM match_players'),
     db.prepare('SELECT match_id, player_id, event_type, amount, note, created_at FROM payment_events ORDER BY created_at ASC, rowid ASC')
   ]);
 
@@ -220,6 +225,7 @@ export async function handleGetMatches(db) {
       totalCost,
       perPlayerCost: round2(row.per_player_cost),
       playerCount: summary.playerCount,
+      fixedCount: mpRows.filter(mp => mp.is_fixed).length,
       payTo: row.pay_to,
       payToUPI: row.pay_to_upi || '',
       status: summary.status,
@@ -354,7 +360,7 @@ export async function handleExportBackup(db, key, token, env) {
     db.prepare('SELECT * FROM matches ORDER BY date DESC, created_at DESC'),
     db.prepare('SELECT * FROM players ORDER BY name COLLATE NOCASE ASC'),
     db.prepare(`
-      SELECT mp.match_id, mp.player_id, p.name AS player_name, mp.amount_owed, mp.created_at, m.total_cost
+      SELECT mp.match_id, mp.player_id, p.name AS player_name, mp.amount_owed, mp.is_fixed, mp.created_at, m.total_cost
       FROM match_players mp
       JOIN players p ON p.id = mp.player_id
       JOIN matches m ON m.id = mp.match_id
@@ -382,6 +388,7 @@ export async function handleExportBackup(db, key, token, env) {
       playerId: row.player_id,
       playerName: row.player_name,
       amountOwed: state.amountOwed,
+      fixed: !!row.is_fixed,
       verifiedPaid: state.verifiedPaid,
       due: state.due,
       paymentStatus: state.paymentStatus,
@@ -624,8 +631,7 @@ export async function handleLockMatch(db, body, request, env) {
     return { error: 'Invalid or missing write token', _status: 403 };
   }
 
-  const mpRes = await db.prepare('SELECT player_id, amount_owed FROM match_players WHERE match_id = ?').bind(matchId).all();
-  const rows = mpRes.results || [];
+  const rows = await getSplitRows(db, matchId);
   if (rows.length === 0) return { error: 'No players checked in' };
 
   const splitMode = body.splitMode
@@ -634,6 +640,10 @@ export async function handleLockMatch(db, body, request, env) {
   const perPlayer = computeEqualPerPlayer(totalCost, rows.length);
 
   if (splitMode === 'equal') {
+    const fixedSum = round2(rows.reduce((s, r) => s + (r.is_fixed ? Number(r.amount_owed) || 0 : 0), 0));
+    if (fixedSum > totalCost) {
+      return { error: `Adjusted amounts already add up to ₹${fixedSum}. Lower or reset them first.` };
+    }
     await recomputeEqualSplit(db, matchId, totalCost);
   } else {
     const currentAssigned = rows.reduce((s, r) => round2(s + (Number(r.amount_owed) || 0)), 0);
@@ -670,7 +680,9 @@ export async function handleLockMatch(db, body, request, env) {
 export async function handleSetPlayerAmount(db, body, request, env) {
   const matchId = sanitizeText(body.matchId, 64);
   const playerName = sanitizeText(body.playerName, MAX_NAME_LEN);
-  const rawAmt = Number(body.amountOwed);
+  // amountOwed: null puts the player back on the shared amount
+  const reset = body.amountOwed === null;
+  const rawAmt = reset ? 0 : Number(body.amountOwed);
   if (!matchId || !playerName) return { error: 'Missing matchId or playerName' };
   if (Number.isNaN(rawAmt) || rawAmt < 0) return { error: 'Invalid amount' };
 
@@ -682,18 +694,28 @@ export async function handleSetPlayerAmount(db, body, request, env) {
     return { error: 'Invalid or missing write token', _status: 403 };
   }
 
-  if (round2(matchRow.total_cost) <= 0) return { error: 'Set total cost first' };
-  if (normalizeSplitMode(matchRow.split_mode) !== 'exact') {
-    return { error: 'Custom amounts only in exact split mode' };
-  }
+  const totalCost = round2(matchRow.total_cost);
+  if (totalCost <= 0) return { error: 'Set total cost first' };
+  const equalSplit = normalizeSplitMode(matchRow.split_mode) === 'equal';
+  if (reset && !equalSplit) return { error: 'Invalid amount' };
 
   const mp = await findMatchPlayer(db, matchId, playerName, body.playerId);
   if (!mp) return { error: 'Player not found in this match' };
 
   const rounded = round2(rawAmt);
+  if (equalSplit && !reset) {
+    const rows = await getSplitRows(db, matchId);
+    const otherFixed = rows.reduce((s, r) =>
+      s + (r.is_fixed && r.player_id !== mp.player_id ? Number(r.amount_owed) || 0 : 0), 0);
+    if (round2(otherFixed + rounded) > totalCost) {
+      return { error: `That is more than the ₹${totalCost} total` };
+    }
+  }
+
   await db.prepare(
-    'UPDATE match_players SET amount_owed = ? WHERE match_id = ? AND player_id = ?'
-  ).bind(rounded, matchId, mp.player_id).run();
+    'UPDATE match_players SET amount_owed = ?, is_fixed = ? WHERE match_id = ? AND player_id = ?'
+  ).bind(rounded, equalSplit && !reset ? 1 : 0, matchId, mp.player_id).run();
+  if (equalSplit) await recomputeEqualSplit(db, matchId, totalCost);
 
   const match = await loadMatchDetail(db, matchId);
   const assigned = match.players.reduce((s, p) => round2(s + p.amountOwed), 0);
@@ -701,10 +723,12 @@ export async function handleSetPlayerAmount(db, body, request, env) {
   return {
     success: true,
     playerName: mp.name,
-    amountOwed: rounded,
+    amountOwed: match.players.find(p => p.playerId === mp.player_id).amountOwed,
     assigned,
     remaining: round2(match.totalCost - assigned),
     totalCost: match.totalCost,
+    perPlayerCost: match.perPlayerCost,
+    splitMode: match.splitMode,
     players: match.players,
     match,
     apiVersion: 2
@@ -1169,8 +1193,8 @@ export async function handleImportSnapshot(db, body, request, env) {
       ).bind(matchId, pid).first();
       if (!existingEntry) {
         await db.prepare(
-          'INSERT INTO match_players (match_id, player_id, amount_owed, created_at) VALUES (?, ?, ?, ?)'
-        ).bind(matchId, pid, owed, ts).run();
+          'INSERT INTO match_players (match_id, player_id, amount_owed, created_at, is_fixed) VALUES (?, ?, ?, ?, ?)'
+        ).bind(matchId, pid, owed, ts, mp.fixed ? 1 : 0).run();
         entriesImported++;
       }
 

@@ -15,6 +15,10 @@ export function createLocalD1(dbPath = ':memory:') {
   const raw = new DatabaseSync(dbPath);
   const schema = fs.readFileSync(SCHEMA_PATH, 'utf8');
   raw.exec(schema);
+  // Older local database files predate the fixed-share column
+  if (!raw.prepare('PRAGMA table_info(match_players)').all().some(c => c.name === 'is_fixed')) {
+    raw.exec('ALTER TABLE match_players ADD COLUMN is_fixed INTEGER NOT NULL DEFAULT 0');
+  }
 
   function makePrepared(sql, params = []) {
     return {

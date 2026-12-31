@@ -2,7 +2,7 @@
 // CricTracker — Frontend App
 // ============================================================
 
-const APP_VERSION = '2.1.2';
+const APP_VERSION = '2.2.0';
 
 function haptic(pattern) {
   try { if (navigator.vibrate) navigator.vibrate(pattern); } catch (e) {}
@@ -1050,6 +1050,14 @@ function setupEventDelegation() {
         return;
       }
 
+      const shareBtn = e.target.closest('[data-share-action]');
+      if (shareBtn) {
+        e.stopPropagation();
+        const value = shareBtn.dataset.shareAction === 'half' ? halfShare(_currentMatch) : null;
+        handlePlayerAmountChange(shareBtn.dataset.playerName, value);
+        return;
+      }
+
       if (e.target.closest('.player-amount-input, .player-amount-edit-wrap')) return;
 
       if (item.dataset.canToggle === 'true') {
@@ -1548,7 +1556,9 @@ function renderMatchList(matches, listEl, emptyEl) {
       const dashoffset = circumference - (pct / 100) * circumference;
 
       const isExact = m.splitMode === 'exact';
-      const perPlayer = hasCost && m.playerCount > 0 ? Math.ceil(m.totalCost / m.playerCount) : 0;
+      const adjusted = m.fixedCount || 0;
+      const perPlayer = !hasCost || !m.playerCount ? 0
+        : adjusted ? m.perPlayerCost : Math.ceil(m.totalCost / m.playerCount);
       const verifyPill = (claimedCount > 0 && !allPaid)
         ? `<span class="match-card-verify-pill">${claimedCount} to check</span>`
         : '';
@@ -1560,7 +1570,9 @@ function renderMatchList(matches, listEl, emptyEl) {
             ? `<span class="match-card-status status-checkin">${m.playerCount} at crease</span>`
             : `<span class="match-card-status status-checkin">Awaiting players</span>`;
 
-      const splitLabel = isExact ? 'Custom split' : `₹${perPlayer}/player`;
+      const splitLabel = isExact || (adjusted && !perPlayer)
+        ? 'Custom split'
+        : `₹${perPlayer}/player${adjusted ? ` · ${adjusted} adjusted` : ''}`;
       const cardMeta = hasCost
         ? `${escapeHtml(m.payTo || '—')} · ${splitLabel} · ${m.paidCount}/${m.playerCount} confirmed`
         : `${escapeHtml(m.payTo || '—')} · ${m.playerCount} player${m.playerCount !== 1 ? 's' : ''}`;
@@ -1758,18 +1770,20 @@ function applyMatchData(match, matchId) {
   const payBar = document.getElementById('payment-info-bar');
   const isExact = isExactSplit(match);
   const perPlayerDisplay = expectedPerPlayer(match) || match.perPlayerCost;
+  const adjusted = fixedPlayers(match).length;
+  const varies = isExact || (adjusted > 0 && !sharingPlayers(match).length);
   if (match.totalCost > 0 && match.payTo) {
     payBar.style.display = '';
     const playerCount = match.players.length;
     const labelEl = document.querySelector('.pay-amount-label');
     if (labelEl) {
-      labelEl.textContent = isExact
+      labelEl.textContent = varies
         ? `Custom split · ₹${match.totalCost} total`
-        : (playerCount > 0
+        : adjusted ? `Usual share · ₹${match.totalCost} total` : (playerCount > 0
           ? `Per player · ₹${match.totalCost} ÷ ${playerCount}`
           : 'Per player');
     }
-    document.getElementById('pay-amount-display').innerHTML = isExact
+    document.getElementById('pay-amount-display').innerHTML = varies
       ? '<span class="pay-amount-sub">Amounts vary per player</span>'
       : `<span class="pay-amount-prefix">₹</span>${perPlayerDisplay}`;
 
@@ -1786,7 +1800,11 @@ function applyMatchData(match, matchId) {
     if (upiLink) {
       if (match.payToUPI && IS_MOBILE && !isExact) {
         const upiTn = encodeURIComponent('Cricket ' + formatDate(match.date));
-        upiLink.href = `upi://pay?pa=${encodeURIComponent(match.payToUPI)}&am=${perPlayerDisplay}&cu=INR&tn=${upiTn}`;
+        // With adjusted shares, only pre-fill an amount when we know who is paying
+        const me = !_canWrite && match.players.find(p => isMe(p.name));
+        const upiAmount = adjusted ? (me ? getPlayerDue(match, me) : 0) : perPlayerDisplay;
+        const amountParam = upiAmount > 0 ? `&am=${upiAmount}` : '';
+        upiLink.href = `upi://pay?pa=${encodeURIComponent(match.payToUPI)}${amountParam}&cu=INR&tn=${upiTn}`;
         upiLink.style.display = '';
         showUpiLink = true;
       } else {
@@ -1926,6 +1944,11 @@ function finishSplitEdit() {
       return;
     }
   }
+  const uncovered = _currentMatch.totalCost - sumPlayerAmounts(_currentMatch);
+  if (!isExactSplit(_currentMatch) && !sharingPlayers(_currentMatch).length && uncovered > 0) {
+    showToast(`₹${uncovered} not covered. Reset someone or raise an amount`, 'error');
+    return;
+  }
   setSplitEditing(false);
   document.getElementById('payment-info-bar')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   showToast('Split saved');
@@ -1970,7 +1993,7 @@ function applyReadOnlyUI() {
 function handleCopyUPI() {
   if (!_currentMatch?.payToUPI) return;
   let text = _currentMatch.payToUPI;
-  if (!isExactSplit(_currentMatch)) {
+  if (!isExactSplit(_currentMatch) && !fixedPlayers(_currentMatch).length) {
     const per = expectedPerPlayer(_currentMatch) || _currentMatch.perPlayerCost;
     text += `\nPay ₹${per} for Cricket ${formatDate(_currentMatch.date)}`;
   } else {
@@ -1997,29 +2020,46 @@ function sumPlayerAmounts(match) {
   return (match?.players || []).reduce((s, p) => s + (Number(p.amountOwed) || 0), 0);
 }
 
+// "Fixed" players pay the amount the organizer set; everyone else splits the rest
+function sharingPlayers(match) {
+  return (match?.players || []).filter(p => !p.fixed);
+}
+
+function fixedPlayers(match) {
+  return isExactSplit(match) ? [] : (match?.players || []).filter(p => p.fixed);
+}
+
 function getPlayerOwed(match, player) {
-  if (isExactSplit(match)) return Number(player.amountOwed) || 0;
+  if (isExactSplit(match) || player.fixed) return Number(player.amountOwed) || 0;
   return expectedPerPlayer(match) || player.amountOwed || 0;
 }
 
 function expectedPerPlayer(match) {
+  const sharing = sharingPlayers(match);
+  if (!match?.totalCost || !sharing.length) return 0;
+  const left = match.totalCost - sumPlayerAmounts({ players: match.players.filter(p => p.fixed) });
+  return Math.max(0, Math.ceil(left / sharing.length));
+}
+
+function halfShare(match) {
   if (!match?.totalCost || !match.players?.length) return 0;
-  return Math.ceil(match.totalCost / match.players.length);
+  return Math.ceil(Math.ceil(match.totalCost / match.players.length) / 2);
 }
 
 function isSplitStale(match) {
   if (isExactSplit(match)) return false;
-  if (!match?.totalCost || !match.players?.length) return false;
+  const sharing = sharingPlayers(match);
+  if (!match?.totalCost || !sharing.length) return false;
   const expected = expectedPerPlayer(match);
   if (match.perPlayerCost !== expected) return true;
-  return match.players.some(p => p.amountOwed !== expected);
+  return sharing.some(p => p.amountOwed !== expected);
 }
 
 function applyExpectedSplit(match) {
   const per = expectedPerPlayer(match);
   if (!per) return match;
   match.perPlayerCost = per;
-  match.players.forEach(p => { p.amountOwed = per; });
+  sharingPlayers(match).forEach(p => { p.amountOwed = per; });
   return match;
 }
 
@@ -2027,19 +2067,19 @@ function applyServerMatchData(match, data) {
   if (!data) return match;
   if (data.totalCost) match.totalCost = data.totalCost;
   if (data.splitMode) match.splitMode = data.splitMode;
-  if (data.perPlayerCost) match.perPlayerCost = data.perPlayerCost;
+  if (typeof data.perPlayerCost === 'number') match.perPlayerCost = data.perPlayerCost;
   if (data.players) match.players = data.players;
   return match;
 }
 
 function applyServerSplit(match, data) {
-  if (isExactSplit(match) || data?.splitMode === 'exact') {
+  if (isExactSplit(match) || data?.splitMode === 'exact' || data?.players) {
     return applyServerMatchData(match, data);
   }
   if (!data?.perPlayerCost) return match;
   if (data.totalCost) match.totalCost = data.totalCost;
   match.perPlayerCost = data.perPlayerCost;
-  match.players.forEach(p => { p.amountOwed = data.perPlayerCost; });
+  sharingPlayers(match).forEach(p => { p.amountOwed = data.perPlayerCost; });
   return match;
 }
 
@@ -2066,7 +2106,7 @@ async function resyncSplitIfStale(match, matchId) {
 function updateSplitModeUI(match) {
   const row = document.getElementById('split-mode-row');
   if (!row) return;
-  const show = _canWrite && (match?.players?.length || 0) > 0 && match?.totalCost > 0 && isSplitEditing();
+  const show = _canWrite && isExactSplit(match) && (match?.players?.length || 0) > 0 && match?.totalCost > 0 && isSplitEditing();
   row.style.display = show ? '' : 'none';
   if (!show) return;
   const mode = match.splitMode || 'equal';
@@ -2077,8 +2117,28 @@ function updateSplitModeUI(match) {
 function updateSplitAssignmentBar(match) {
   const bar = document.getElementById('split-balance-bar');
   if (!bar) return;
-  if (!isExactSplit(match) || !match.totalCost || !isSplitEditing()) {
+  if (!match.totalCost || !isSplitEditing() || !_canWrite || !match.players?.length) {
     bar.style.display = 'none';
+    return;
+  }
+  if (!isExactSplit(match)) {
+    const fixed = fixedPlayers(match);
+    const sharing = sharingPlayers(match).length;
+    const uncovered = match.totalCost - sumPlayerAmounts({ players: fixed });
+    let tone = 'balanced';
+    let text = `${fixed.length} adjusted · other ${sharing} pay ₹${expectedPerPlayer(match)} each`;
+    if (!fixed.length) {
+      tone = '';
+      text = 'Tap Half or type an amount for anyone paying less. The others share the rest.';
+    } else if (!sharing && uncovered > 0) {
+      tone = 'unbalanced';
+      text = `₹${uncovered} not covered. Reset someone or raise an amount.`;
+    } else if (!sharing) {
+      text = `All ${fixed.length} amounts add up ✓`;
+    }
+    bar.style.display = '';
+    bar.className = `split-balance-bar ${tone}`.trim();
+    bar.textContent = text;
     return;
   }
   const assigned = sumPlayerAmounts(match);
@@ -2129,28 +2189,29 @@ async function handleSplitModeChange(newMode) {
 }
 
 async function handlePlayerAmountChange(playerName, rawValue, inputEl) {
-  if (!_canWrite || !isExactSplit(_currentMatch)) return;
-  const amount = Math.round(Number(rawValue) * 100) / 100;
-  if (isNaN(amount) || amount < 0) {
+  if (!_canWrite || !_currentMatch) return;
+  const reset = rawValue === null;
+  const amount = reset ? null : Math.round(Number(rawValue) * 100) / 100;
+  if (!reset && (String(rawValue).trim() === '' || isNaN(amount) || amount < 0)) {
     showToast('Invalid amount', 'error');
-    if (inputEl && _currentMatch) {
-      const p = _currentMatch.players.find(pl => pl.name.toLowerCase() === playerName.toLowerCase());
-      if (p) inputEl.value = p.amountOwed;
-    }
+    const p = _currentMatch.players.find(pl => pl.name.toLowerCase() === playerName.toLowerCase());
+    if (p && inputEl) inputEl.value = getPlayerOwed(_currentMatch, p);
     return;
   }
+  const matchId = currentMatchId;
   setAppBusy(true, 'Saving amount…');
   try {
-    const data = await api('setPlayerAmount', { matchId: currentMatchId, playerName, amountOwed: amount }, 'POST');
+    const data = await api('setPlayerAmount', { matchId, playerName, amountOwed: amount }, 'POST');
+    if (matchId !== currentMatchId) return;
     if (data.error) {
       showToast(data.error, 'error');
+      renderPlayerList(_currentMatch);
       return;
     }
     applyServerMatchData(_currentMatch, data);
-    updateSplitAssignmentBar(_currentMatch);
-    renderPlayerList(_currentMatch);
-    updateSummary(_currentMatch);
-    invalidateMatchListCache(currentMatchId);
+    applyMatchData(_currentMatch, matchId);
+    invalidateMatchListCache(matchId);
+    invalidatePlayersCache();
   } finally {
     setAppBusy(false);
   }
@@ -2384,8 +2445,15 @@ function renderPlayerList(match) {
         subHtml = '<span class="player-sub sub-rejected">Not received yet, please recheck</span>';
       } else if (isVerified && p.credit > 0) {
         subHtml = `<span class="player-sub sub-credit">Confirmed · ₹${p.credit} credit</span>`;
+      } else if (!isExact && p.fixed) {
+        subHtml = `<span class="player-sub">${owed === halfShare(match) ? 'Half share' : 'Adjusted share'}</span>`;
       }
     }
+
+    const adjustable = !isExact && _canWrite && hasCost && isSplitEditing();
+    const shareBtn = adjustable
+      ? `<button type="button" class="btn-share" data-player-name="${escapeAttr(p.name)}" data-share-action="${p.fixed ? 'reset' : 'half'}">${p.fixed ? 'Reset' : 'Half'}</button>`
+      : '';
 
     const showNudge = hasCost && _canWrite && !isSplitEditing() && (status === 'unpaid' || status === 'partial');
     const nudgeBtn = showNudge
@@ -2393,8 +2461,8 @@ function renderPlayerList(match) {
       : '';
 
     const amountHtml = hasCost
-      ? (isExact && _canWrite && !isVerified
-        ? `<span class="player-amount-edit-wrap"><span class="player-amount-prefix">₹</span><input type="number" class="player-amount-input" data-player-name="${escapeAttr(p.name)}" value="${p.amountOwed}" min="0" inputmode="numeric"></span>`
+      ? (adjustable || (isExact && _canWrite && !isVerified)
+        ? `<span class="player-amount-edit-wrap"><span class="player-amount-prefix">₹</span><input type="number" class="player-amount-input" data-player-name="${escapeAttr(p.name)}" value="${owed}" min="0" inputmode="numeric" aria-label="Amount for ${escapeAttr(p.name)}"></span>`
         : `<span class="player-amount ${isVerified ? 'paid-amount' : ''}">₹${isPartial ? due : owed}</span>`)
       : (showRemove
         ? `<button class="player-remove" data-player-name="${escapeAttr(p.name)}" title="Remove">✕</button>`
@@ -2411,7 +2479,7 @@ function renderPlayerList(match) {
       isClaimed ? 'claimed' : '',
       isPartial ? 'partial' : '',
       isRejected ? 'rejected' : '',
-      exactEdit ? 'player-item-exact' : '',
+      exactEdit || adjustable ? 'player-item-exact' : '',
       !_canWrite && isMe(p.name) ? 'is-me' : ''
     ].filter(Boolean).join(' ');
 
@@ -2431,6 +2499,7 @@ function renderPlayerList(match) {
         </div>
         <div class="player-right">
           ${nudgeBtn}
+          ${shareBtn}
           ${amountHtml}
           ${removeHtml}
         </div>
@@ -2589,10 +2658,8 @@ function applyBatchCheckInLocally(names, data) {
       existing.add(key);
     }
   }
-  if (data.splitMode === 'exact') {
-    if (data.totalCost) _currentMatch.totalCost = data.totalCost;
-    if (data.splitMode) _currentMatch.splitMode = data.splitMode;
-  } else if (data.perPlayerCost) applyServerSplit(_currentMatch, data);
+  if (data.players) applyServerMatchData(_currentMatch, data);
+  else if (data.perPlayerCost) applyServerSplit(_currentMatch, data);
   else if (!isExactSplit(_currentMatch)) applyExpectedSplit(_currentMatch);
   applyMatchData(_currentMatch, currentMatchId);
   invalidateHistoryForNames(names);
@@ -3696,6 +3763,10 @@ function buildShareContent(match) {
     } else {
       const per = expectedPerPlayer(match) || match.perPlayerCost;
       body += `💰 ₹${per} per player (₹${match.totalCost} total)\n`;
+      const adjusted = fixedPlayers(match);
+      if (adjusted.length) {
+        body += `Different share: ${adjusted.map(p => `${p.name} ₹${getPlayerOwed(match, p)}`).join(', ')}\n`;
+      }
     }
     if (match.payTo) {
       body += `📤 Pay to: ${match.payTo}`;

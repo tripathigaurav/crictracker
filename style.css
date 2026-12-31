@@ -1351,6 +1351,10 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   gap: 10px;
 }
 
+/* Edit mode is crowded: show full names (two players can share a first name) */
+.player-item-exact .player-name { white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
+.player-item-exact .player-right .player-amount-input { width: 64px; }
+
 .player-amount-edit-wrap {
   display: inline-flex;
   align-items: center;
@@ -2963,7 +2967,8 @@ body:has(dialog[open]) {
   gap: 8px;
   flex-shrink: 0;
 }
-.btn-nudge-player {
+.btn-nudge-player,
+.btn-share {
   padding: 5px 9px;
   border-radius: var(--r-pill);
   font-size: 11px;
@@ -2973,7 +2978,8 @@ body:has(dialog[open]) {
   border: 1px solid var(--line);
   transition: color var(--t-fast), border-color var(--t-fast), background var(--t-fast);
 }
-.btn-nudge-player:hover {
+.btn-nudge-player:hover,
+.btn-share:hover {
   color: var(--accent);
   border-color: var(--accent-border);
   background: var(--accent-subtle);
