@@ -2,7 +2,7 @@
 // CricTracker — Frontend App
 // ============================================================
 
-const APP_VERSION = '2.2.0';
+const APP_VERSION = '2.3.0';
 
 function haptic(pattern) {
   try { if (navigator.vibrate) navigator.vibrate(pattern); } catch (e) {}
@@ -93,6 +93,7 @@ const _markPaidPending = new Set();
 let _checkInPending = false;
 const _pickerSelectedMatch = new Set();
 const _pickerSelectedNew = new Set();
+let _cloneSourceId = null;
 let _matchListCache = null;
 let _matchListCacheTime = 0;
 const MATCH_LIST_CACHE_MS = 15000;
@@ -224,6 +225,7 @@ function updateAdminButton() {
   show('home-organizer-link', !isOrganizer);
   show('btn-info-organizer', !isOrganizer);
   show('btn-export-backup', isOrganizer);
+  document.body?.classList.toggle('is-organizer', isOrganizer);
 
   const sub = document.getElementById('home-hero-sub');
   if (sub) {
@@ -867,8 +869,16 @@ async function handleRoute() {
         }
         _pickerSelectedNew.clear();
         renderNewMatchPickerTags();
-        ensureKnownPlayers();
-        updateRepeatMatchButton();
+        const cloneId = _cloneSourceId;
+        _cloneSourceId = null;
+        if (cloneId) {
+          document.getElementById('btn-repeat-match').style.display = 'none';
+          window.scrollTo(0, 0); // Clone sits low on the page; the date is at the top
+          prefillFromMatch(cloneId);
+        } else {
+          ensureKnownPlayers();
+          updateRepeatMatchButton();
+        }
       }
     } else if (hash.startsWith('#/match/')) {
       resetMatchViewState();
@@ -1090,6 +1100,8 @@ function setupEventDelegation() {
   const matchList = document.getElementById('match-list');
   if (matchList) {
     matchList.addEventListener('click', (e) => {
+      const cloneBtn = e.target.closest('[data-clone-match]');
+      if (cloneBtn) return cloneMatch(cloneBtn.dataset.cloneMatch);
       const card = e.target.closest('.match-card');
       if (card && card.dataset.matchId) {
         navigate(buildMatchHash(card.dataset.matchId));
@@ -1423,37 +1435,41 @@ function updateRepeatMatchButton() {
   });
 }
 
-async function prefillFromLastMatch() {
-  if (!_matchListCache || !_matchListCache.length) return;
-  const last = _matchListCache[0];
-  setAppBusy(true, 'Loading last match…');
+function prefillFromLastMatch() {
+  if (_matchListCache?.length) return prefillFromMatch(_matchListCache[0].matchId);
+}
+
+function cloneMatch(matchId) {
+  if (!matchId) return;
+  if (!getAdminBypass()) return showToast('Organizer login required', 'error');
+  _cloneSourceId = matchId;
+  navigate('#/new');
+}
+
+// Copies players, collector, UPI and colour. Cost, payments and adjusted shares stay with the old match.
+async function prefillFromMatch(matchId) {
+  const gen = _loadGeneration;
+  setAppBusy(true, 'Copying match…');
   try {
-    const payToEl = document.getElementById('pay-to');
-    const payUpiEl = document.getElementById('pay-upi');
-    if (payToEl && last.payTo) payToEl.value = last.payTo;
-    if (payUpiEl && last.payToUPI) payUpiEl.value = last.payToUPI;
-
-    const accentPicker = document.getElementById('accent-picker');
-    if (accentPicker) {
-      const targetColor = last.accentColor || '';
-      accentPicker.querySelectorAll('.accent-swatch').forEach(s => {
-        s.classList.toggle('active', (s.dataset.color || '') === targetColor);
-      });
-    }
-
     await ensureKnownPlayers();
-    const detail = await api('match', { id: last.matchId }, 'GET', { silent: true });
-    if (detail?.match?.players?.length) {
-      _pickerSelectedNew.clear();
-      detail.match.players.forEach(p => {
-        addKnownPlayerName(p.name);
-        _pickerSelectedNew.add(normalizePlayerKey(p.name));
-      });
-      renderNewMatchPickerTags();
-    }
-    showToast(`Copied setup from ${formatDate(last.date)}!`);
+    const { match, error } = await api('match', { id: matchId }, 'GET', { silent: true });
+    if (_loadGeneration !== gen) return;
+    if (!match) return showToast(error || 'Could not copy that match', 'error');
+
+    document.getElementById('pay-to').value = match.payTo || '';
+    document.getElementById('pay-upi').value = match.payToUPI || '';
+    document.querySelectorAll('#accent-picker .accent-swatch').forEach(el => {
+      el.classList.toggle('active', (el.dataset.color || '') === (match.accentColor || ''));
+    });
+    _pickerSelectedNew.clear();
+    (match.players || []).forEach(p => {
+      addKnownPlayerName(p.name);
+      _pickerSelectedNew.add(normalizePlayerKey(p.name));
+    });
+    renderNewMatchPickerTags();
+    showToast(`Copied from ${formatDate(match.date)}. Check the date, then create.`);
   } finally {
-    setAppBusy(false);
+    if (_loadGeneration === gen) setAppBusy(false);
   }
 }
 
@@ -1586,7 +1602,10 @@ function renderMatchList(matches, listEl, emptyEl) {
               <span class="match-card-cost">${hasCost ? '<span class="match-card-cost-prefix">₹</span>' + m.totalCost : '<span class="text-muted" style="font-size:14px">No cost yet</span>'}</span>
               <span>${statusBadge}</span>
             </div>
-            <div class="match-card-submeta">${cardMeta}</div>
+            <div class="match-card-meta-row">
+              <div class="match-card-submeta">${cardMeta}</div>
+              <button type="button" class="btn-share btn-card-clone organizer-only" data-clone-match="${escapeAttr(m.matchId)}" aria-label="Clone match from ${escapeAttr(formatDate(m.date))}">Clone</button>
+            </div>
             ${hasCost && !allPaid && m.playerCount > 0 ? `
             <div class="match-card-bottom">
               <svg class="progress-ring" viewBox="0 0 32 32">
@@ -3877,6 +3896,57 @@ function nudgeSinglePlayer(playerName) {
   openWhatsAppOrCopy(msg, `Reminder for ${player.name} copied!`);
 }
 
+function csvCell(value) {
+  if (typeof value === 'number') return String(value);
+  let text = String(value ?? '');
+  // Players can type their own name, so never let Excel run one as a formula
+  if (/^[=+\-@\t\r]/.test(text)) text = "'" + text;
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+// One row per player: totals first, then their share in each match, oldest first
+function buildStatsCsv(payload) {
+  const matches = [...(payload.matches || [])].reverse();
+  const byPlayer = new Map((payload.players || []).map(p => [p.id, { name: p.name, entries: new Map() }]));
+  (payload.flatPayments || []).forEach(e => byPlayer.get(e.playerId)?.entries.set(e.matchId, e));
+
+  const dateCount = {};
+  const headers = matches.map(m => {
+    dateCount[m.date] = (dateCount[m.date] || 0) + 1;
+    return dateCount[m.date] > 1 ? `${m.date} (${dateCount[m.date]})` : m.date;
+  });
+  const rows = [['Player', 'Matches', 'Total share', 'Paid', 'Still due', ...headers]];
+  byPlayer.forEach(({ name, entries }) => {
+    const list = [...entries.values()];
+    const sum = key => Math.round(list.reduce((s, e) => s + (Number(e[key]) || 0), 0) * 100) / 100;
+    rows.push([name, list.length, sum('amountOwed'), sum('verifiedPaid'), sum('due'),
+      ...matches.map(m => entries.has(m.id) ? Number(entries.get(m.id).amountOwed) || 0 : '')]);
+  });
+  return rows.map(r => r.map(csvCell).join(',')).join('\r\n');
+}
+
+function downloadFile(content, type, filename) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([content], { type }));
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+}
+
+async function downloadStatsCsv() {
+  if (!getAdminBypass()) return showToast('Organizer login required', 'error');
+  setAppBusy(true, 'Preparing file…');
+  try {
+    const payload = await api('exportBackup', {}, 'GET', { auth: true, silent: true });
+    if (payload.error) return showToast(payload.error, 'error');
+    // The leading mark makes Excel read names and symbols correctly
+    downloadFile('\ufeff' + buildStatsCsv(payload), 'text/csv;charset=utf-8', `crictracker-stats-${todayISO()}.csv`);
+    showToast('Stats downloaded!');
+  } finally {
+    setAppBusy(false);
+  }
+}
+
 async function downloadBackupExport() {
   if (!getAdminBypass()) return showToast('Organizer login required', 'error');
   setAppBusy(true, 'Preparing backup…');
@@ -3897,12 +3967,7 @@ async function downloadBackupExport() {
         players: pRes.players || []
       };
     }
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `crictracker-backup-${todayISO()}.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    downloadFile(JSON.stringify(payload, null, 2), 'application/json', `crictracker-backup-${todayISO()}.json`);
     showToast('Backup downloaded!');
   } catch (e) {
     showToast('Could not download backup', 'error');

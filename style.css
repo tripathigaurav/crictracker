@@ -2204,6 +2204,7 @@ button:focus-visible,
   border-top: 1px solid var(--line);
   display: flex;
   gap: 10px;
+  flex-wrap: wrap;
   justify-content: center;
 }
 .btn-action-secondary {
@@ -2219,6 +2220,12 @@ button:focus-visible,
   font-weight: 600;
   transition: background var(--t-fast), border-color var(--t-fast);
 }
+/* Shown only while signed in and viewing as organizer */
+body:not(.is-organizer) .organizer-only { display: none; }
+.match-card-meta-row { display: flex; align-items: center; gap: 10px; }
+.match-card-meta-row .match-card-submeta { flex: 1; min-width: 0; }
+.btn-card-clone { flex-shrink: 0; min-height: 32px; padding: 5px 12px; }
+
 .btn-action-secondary:hover { background: var(--bg-3); border-color: var(--line-strong); }
 .btn-action-secondary svg { width: 14px; height: 14px; }
 

@@ -8,8 +8,8 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>CricTracker</title>
   <link rel="manifest" href="manifest.json">
-  <link rel="icon" href="logo.png?v=2.2.0" type="image/png">
-  <link rel="apple-touch-icon" href="logo.png?v=2.2.0">
+  <link rel="icon" href="logo.png?v=2.3.0" type="image/png">
+  <link rel="apple-touch-icon" href="logo.png?v=2.3.0">
 
   <!-- Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -89,7 +89,7 @@
   <div id="splash" class="splash" role="status" aria-live="polite" aria-label="Loading CricTracker">
     <div class="splash-bg"></div>
     <div class="splash-inner">
-      <img class="splash-logo app-logo" src="logo.png?v=2.2.0" width="72" height="72" alt="">
+      <img class="splash-logo app-logo" src="logo.png?v=2.3.0" width="72" height="72" alt="">
       <div class="splash-title">CricTracker</div>
       <div class="splash-tagline">Weekend cricket, sorted</div>
       <div class="splash-loader" aria-hidden="true"><span></span><span></span><span></span></div>
@@ -105,7 +105,7 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-back"/></svg>
       </button>
       <button type="button" class="top-bar-brand" onclick="goHome()" aria-label="CricTracker home">
-        <img class="brand-logo app-logo" src="logo.png?v=2.2.0" width="26" height="26" alt="">
+        <img class="brand-logo app-logo" src="logo.png?v=2.3.0" width="26" height="26" alt="">
         <span id="page-title" class="top-bar-title"><span id="page-title-text">CricTracker</span></span>
       </button>
       <div class="top-bar-actions">
@@ -151,7 +151,7 @@
         </div>
         <div id="match-list" class="card-list"></div>
         <div id="no-matches" class="empty-state" style="display:none">
-          <img class="empty-logo app-logo" src="logo.png?v=2.2.0" width="96" height="96" alt="">
+          <img class="empty-logo app-logo" src="logo.png?v=2.3.0" width="96" height="96" alt="">
           <h3>🏟️ No matches on the pitch</h3>
           <p>🏏 Matches appear here once an organizer creates one</p>
         </div>
@@ -323,6 +323,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-share"/></svg>
               Share
             </button>
+            <button type="button" id="btn-clone-match" class="btn-action-secondary organizer-only" onclick="cloneMatch(currentMatchId)">Clone</button>
             <button class="btn-delete-match" onclick="handleDeleteMatch()">
               <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-trash"/></svg>
               Delete Match
@@ -341,6 +342,7 @@
       <section id="view-stats" class="view view-section" style="display:none">
         <div id="stats-add-player" class="stats-add-player" style="display:none">
           <button type="button" id="btn-add-player-toggle" class="btn btn-sm btn-outline" onclick="toggleAddPlayerForm()">+ Add Player</button>
+          <button type="button" id="btn-stats-csv" class="btn btn-sm btn-outline" onclick="downloadStatsCsv()">Download for Excel</button>
           <div id="add-player-form" class="add-player-form" style="display:none">
             <input type="text" id="add-player-input" placeholder="Player name" maxlength="100" autocomplete="off">
             <button type="button" id="btn-add-player-submit" class="btn btn-sm btn-primary" onclick="submitAddPlayer()">Add</button>
@@ -349,7 +351,7 @@
         <div id="stats-loading" class="loading">Loading</div>
         <div id="stats-table-wrap"></div>
         <div id="no-stats" class="empty-state" style="display:none">
-          <img class="empty-logo app-logo" src="logo.png?v=2.2.0" width="96" height="96" alt="">
+          <img class="empty-logo app-logo" src="logo.png?v=2.3.0" width="96" height="96" alt="">
           <h3>No player data yet</h3>
           <p>Stats will appear after matches are played</p>
         </div>
@@ -362,7 +364,7 @@
       <div class="modal-card info-modal-card">
         <div class="info-modal-header">
           <div class="info-logo">
-            <img class="app-logo" src="logo.png?v=2.2.0" width="48" height="48" alt="">
+            <img class="app-logo" src="logo.png?v=2.3.0" width="48" height="48" alt="">
           </div>
           <h3 id="info-modal-title">CricTracker</h3>
           <p class="info-version" id="info-version"></p>
@@ -396,7 +398,7 @@
             </div>
           </div>
         </div>
-        <button type="button" id="btn-export-backup" class="btn btn-secondary btn-block" style="display:none;margin-bottom:8px" onclick="downloadBackupExport()">Download backup (JSON)</button>
+        <button type="button" id="btn-export-backup" class="btn btn-secondary btn-block" style="display:none;margin-bottom:8px" onclick="downloadBackupExport()">Full backup (JSON)</button>
         <button type="button" id="btn-info-organizer" class="btn btn-secondary btn-block" style="margin-bottom:8px" onclick="closeInfoModal();switchToOrganizer()">Organizer sign-in</button>
         <button type="button" class="btn btn-ghost btn-block" onclick="closeInfoModal()">Close</button>
       </div>

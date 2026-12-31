@@ -254,3 +254,22 @@ test('adjusted share maths and WhatsApp text', () => {
   assert.ok(share.includes('₹423 per player'));
   assert.ok(share.includes('Different share: Half ₹200'));
 });
+
+test('Excel stats: totals, one column per match, and names cannot run as formulas', () => {
+  const { sandbox } = loadAppSandbox();
+  const csv = sandbox.buildStatsCsv({
+    matches: [{ id: 'm3', date: '2026-12-31' }, { id: 'm2', date: '2026-12-31' }, { id: 'm1', date: '2026-12-24' }],
+    players: [{ id: 'a', name: 'Duke' }, { id: 'b', name: '=1+1' }, { id: 'c', name: 'Singh, "R"' }],
+    flatPayments: [
+      { matchId: 'm1', playerId: 'a', amountOwed: 400, verifiedPaid: 400, due: 0 },
+      { matchId: 'm3', playerId: 'a', amountOwed: 200, verifiedPaid: 0, due: 200 },
+      { matchId: 'm2', playerId: 'b', amountOwed: 423, verifiedPaid: 0, due: 423 }
+    ]
+  });
+  assert.deepEqual(csv.split('\r\n'), [
+    'Player,Matches,Total share,Paid,Still due,2026-12-24,2026-12-31,2026-12-31 (2)',
+    'Duke,2,600,400,200,400,,200',
+    "'=1+1,1,423,0,423,,423,",
+    '"Singh, ""R""",0,0,0,0,,,'
+  ]);
+});
