@@ -223,7 +223,12 @@ test('immutable ledger preserves verified money across split changes & partial p
     assert.equal(verRem.data.player.paymentStatus, 'verified');
 
     // Late check-in drops share ₹400 -> ₹267: Rahul has ₹133 credit tracked
-    const late = await post({ action: 'checkIn', matchId, playerName: 'Suresh' });
+    // Once the cost is set, only the organizer can add players
+    const stranger = await post({ action: 'checkIn', matchId, playerName: 'Suresh' });
+    assert.match(stranger.data.error, /Ask the organizer/);
+    const strangerBatch = await post({ action: 'checkInBatch', matchId, playerNames: ['Suresh'] });
+    assert.match(strangerBatch.data.error, /Ask the organizer/);
+    const late = await post({ action: 'checkIn', matchId, playerName: 'Suresh' }, token);
     const rahulAfterLate = late.data.match.players.find(p => p.name === 'Rahul');
     assert.equal(rahulAfterLate.amountOwed, 267);
     assert.equal(rahulAfterLate.verifiedPaid, 400);

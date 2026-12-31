@@ -126,10 +126,10 @@ export default {
             result = await handleCreateMatch(db, body, request, env);
             break;
           case 'checkIn':
-            result = await handleCheckIn(db, body);
+            result = await handleCheckIn(db, body, request, env);
             break;
           case 'checkInBatch':
-            result = await handleCheckInBatch(db, body);
+            result = await handleCheckInBatch(db, body, request, env);
             break;
           case 'removePlayer':
             result = await handleRemovePlayer(db, body, request, env);

@@ -441,13 +441,17 @@ export async function handleCreateMatch(db, body, request, env) {
   return { success: true, matchId, writeToken, apiVersion: 2 };
 }
 
-export async function handleCheckIn(db, body) {
+export async function handleCheckIn(db, body, request, env) {
   const matchId = sanitizeText(body.matchId, 64);
   const playerName = sanitizeText(body.playerName, MAX_NAME_LEN);
   if (!matchId || !playerName) return { error: 'Missing matchId or playerName' };
 
   const matchRow = await getMatchRow(db, matchId);
   if (!matchRow) return { error: 'Match not found' };
+  if (round2(matchRow.total_cost) > 0 &&
+      !(await isMatchWriteAuthorized(extractRequestToken(body, request), matchRow, env))) {
+    return { error: 'The cost is already set. Ask the organizer to add players.', _status: 403 };
+  }
 
   const player = await getOrCreatePlayer(db, playerName);
   const existing = await db.prepare(
@@ -485,7 +489,7 @@ export async function handleCheckIn(db, body) {
   };
 }
 
-export async function handleCheckInBatch(db, body) {
+export async function handleCheckInBatch(db, body, request, env) {
   const matchId = sanitizeText(body.matchId, 64);
   const rawNames = body.playerNames;
   if (!matchId || !Array.isArray(rawNames) || rawNames.length === 0) {
@@ -495,6 +499,10 @@ export async function handleCheckInBatch(db, body) {
 
   const matchRow = await getMatchRow(db, matchId);
   if (!matchRow) return { error: 'Match not found' };
+  if (round2(matchRow.total_cost) > 0 &&
+      !(await isMatchWriteAuthorized(extractRequestToken(body, request), matchRow, env))) {
+    return { error: 'The cost is already set. Ask the organizer to add players.', _status: 403 };
+  }
 
   const existingRes = await db.prepare(
     'SELECT player_id FROM match_players WHERE match_id = ?'

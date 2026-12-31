@@ -3061,3 +3061,5 @@ body:has(dialog[open]) {
 button.readonly-pill { min-height: 32px; cursor: pointer; white-space: nowrap; }
 button.readonly-pill:hover { border-color: var(--info); }
 .btn-admin-top { white-space: nowrap; }
+
+.me-note { margin: 8px 0 0; text-align: center; font-size: 13px; }

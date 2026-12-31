@@ -2,7 +2,7 @@
 // CricTracker — Frontend App
 // ============================================================
 
-const APP_VERSION = '2.1.1';
+const APP_VERSION = '2.1.2';
 
 function haptic(pattern) {
   try { if (navigator.vibrate) navigator.vibrate(pattern); } catch (e) {}
@@ -60,7 +60,7 @@ function setBtnBusy(btn, active, busyText, idleText) {
 
 const API_URL = (typeof CRICKET_API_URL !== 'undefined') ? CRICKET_API_URL : '';
 const WRITE_ACTIONS = new Set([
-  'createMatch', 'removePlayer', 'lockMatch', 'deleteMatch',
+  'createMatch', 'checkIn', 'checkInBatch', 'removePlayer', 'lockMatch', 'deleteMatch',
   'setPlayerAmount', 'renamePlayer', 'deletePlayer', 'addPlayer',
   'verifyPaid', 'verifyAllClaimed', 'rejectClaim', 'reversePayment'
 ]);
@@ -294,11 +294,20 @@ function renderMeCard(match) {
       <div class="me-title">${players.length ? 'Which one is you?' : 'Playing this match?'}</div>
       <div class="me-sub">${players.length ? 'Tap your name to see your share. This phone will remember it.' : 'Add your name to check in.'}</div>
       ${chips ? `<div class="me-chips">${chips}</div>` : ''}
-      <button type="button" class="me-link" data-me-action="add">${players.length ? "I'm not on the list" : 'Add my name'}</button>`;
+      ${match.totalCost > 0
+        ? '<div class="me-sub me-note">Not on the list? Ask the organizer to add you.</div>'
+        : `<button type="button" class="me-link" data-me-action="add">${players.length ? "I'm not on the list" : 'Add my name'}</button>`}`;
     return;
   }
 
   const change = '<button type="button" class="me-link" data-me-action="change">Not you?</button>';
+  if (!me && match.totalCost > 0) {
+    card.innerHTML = `
+      <div class="me-title">Hi ${escapeHtml(myName)}</div>
+      <div class="me-sub">You're not on this match. Ask the organizer to add you.</div>
+      ${change}`;
+    return;
+  }
   if (!me) {
     card.innerHTML = `
       <div class="me-title">Hi ${escapeHtml(myName)}</div>
@@ -346,7 +355,7 @@ function showPlayerCheckin() {
 function updateCheckinVisibility(match) {
   const block = document.getElementById('checkin-block');
   if (!block) return;
-  const show = _canWrite || !(match?.totalCost > 0) || block.dataset.open === 'true';
+  const show = _canWrite || !(match?.totalCost > 0);
   block.style.display = show ? '' : 'none';
 }
 
@@ -2355,7 +2364,7 @@ function renderPlayerList(match) {
     const isPartial = hasCost && status === 'partial';
     const isRejected = hasCost && !isVerified && !isClaimed && !!p.rejected;
     const canToggle = hasCost;
-    const showRemove = !hasCost && _canWrite;
+    const showRemove = _canWrite && (!hasCost || isSplitEditing());
     const owed = getPlayerOwed(match, p);
     const due = getPlayerDue(match, p);
     const verifiedPaid = getPlayerVerifiedPaid(match, p);
@@ -2378,7 +2387,7 @@ function renderPlayerList(match) {
       }
     }
 
-    const showNudge = hasCost && _canWrite && (status === 'unpaid' || status === 'partial');
+    const showNudge = hasCost && _canWrite && !isSplitEditing() && (status === 'unpaid' || status === 'partial');
     const nudgeBtn = showNudge
       ? `<button type="button" class="btn-nudge-player" data-nudge-player="${escapeAttr(p.name)}" title="Send WhatsApp reminder">Remind</button>`
       : '';
@@ -2390,6 +2399,10 @@ function renderPlayerList(match) {
       : (showRemove
         ? `<button class="player-remove" data-player-name="${escapeAttr(p.name)}" title="Remove">✕</button>`
         : '');
+
+    const removeHtml = hasCost && showRemove
+      ? `<button type="button" class="player-remove" data-player-name="${escapeAttr(p.name)}" title="Remove from match" aria-label="Remove ${escapeAttr(p.name)}">✕</button>`
+      : '';
 
     const exactEdit = isExact && _canWrite && hasCost && !isVerified && isSplitEditing();
     const rowClasses = [
@@ -2419,6 +2432,7 @@ function renderPlayerList(match) {
         <div class="player-right">
           ${nudgeBtn}
           ${amountHtml}
+          ${removeHtml}
         </div>
       </div>`;
   }).join('');
@@ -2943,6 +2957,19 @@ async function handleCheckIn() {
 // --- Remove Player ---
 async function handleRemovePlayer(name) {
   if (!_canWrite) return showToast('View-only link — cannot remove players', 'error');
+  const player = _currentMatch?.players.find(p => p.name.toLowerCase() === name.toLowerCase());
+  if (player && _currentMatch.totalCost > 0) {
+    if (getPlayerVerifiedPaid(_currentMatch, player) > 0) {
+      const how = getPlayerPaymentStatus(_currentMatch, player) === 'verified'
+        ? 'Tap their row to reverse it'
+        : 'Tap their row to confirm the rest, tap again to reverse';
+      return showToast(`${player.name} has a confirmed payment. ${how}, then remove.`, 'error', 6000);
+    }
+    const claim = getPlayerPaymentStatus(_currentMatch, player) === 'claimed'
+      ? `\n\n${player.name} has marked this as paid. That mark will be deleted.`
+      : '';
+    if (!confirm(`Remove ${player.name} from this match?\nThe split will be updated.${claim}`)) return;
+  }
   setAppBusy(true, 'Removing player…');
   let data;
   try {
