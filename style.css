@@ -2222,9 +2222,16 @@ button:focus-visible,
 }
 /* Shown only while signed in and viewing as organizer */
 body:not(.is-organizer) .organizer-only { display: none; }
-.match-card-meta-row { display: flex; align-items: center; gap: 10px; }
-.match-card-meta-row .match-card-submeta { flex: 1; min-width: 0; }
-.btn-card-clone { flex-shrink: 0; min-height: 32px; padding: 5px 12px; }
+.btn-card-clone {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  margin-left: auto;
+  min-height: 32px;
+  padding: 5px 12px;
+}
+.btn-card-clone svg { width: 13px; height: 13px; }
 
 .btn-action-secondary:hover { background: var(--bg-3); border-color: var(--line-strong); }
 .btn-action-secondary svg { width: 14px; height: 14px; }

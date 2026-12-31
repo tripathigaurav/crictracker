@@ -2,7 +2,7 @@
 // CricTracker — Frontend App
 // ============================================================
 
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.3.1';
 
 function haptic(pattern) {
   try { if (navigator.vibrate) navigator.vibrate(pattern); } catch (e) {}
@@ -1602,12 +1602,9 @@ function renderMatchList(matches, listEl, emptyEl) {
               <span class="match-card-cost">${hasCost ? '<span class="match-card-cost-prefix">₹</span>' + m.totalCost : '<span class="text-muted" style="font-size:14px">No cost yet</span>'}</span>
               <span>${statusBadge}</span>
             </div>
-            <div class="match-card-meta-row">
-              <div class="match-card-submeta">${cardMeta}</div>
-              <button type="button" class="btn-share btn-card-clone organizer-only" data-clone-match="${escapeAttr(m.matchId)}" aria-label="Clone match from ${escapeAttr(formatDate(m.date))}">Clone</button>
-            </div>
-            ${hasCost && !allPaid && m.playerCount > 0 ? `
+            <div class="match-card-submeta">${cardMeta}</div>
             <div class="match-card-bottom">
+              ${hasCost && !allPaid && m.playerCount > 0 ? `
               <svg class="progress-ring" viewBox="0 0 32 32">
                 <circle class="progress-ring-bg" cx="16" cy="16" r="13"/>
                 <circle class="progress-ring-fill" cx="16" cy="16" r="13" stroke-dasharray="${circumference}" stroke-dashoffset="${dashoffset}"/>
@@ -1615,14 +1612,11 @@ function renderMatchList(matches, listEl, emptyEl) {
               <span class="match-card-progress">
                 <span class="progress-bar"><span class="progress-fill" style="width:${pct}%"></span></span>
                 <span class="progress-label">${m.paidAmount > 0 ? '₹' + m.paidAmount + ' confirmed' : (claimedCount > 0 ? claimedCount + ' marked paid · tap to check' : 'No payments yet')}</span>
-              </span>
-            </div>` : hasCost && allPaid ? `
-            <div class="match-card-bottom">
-              <span class="match-card-meta" style="color:var(--paid)">All settled · ₹${m.totalCost}</span>
-            </div>` : !hasCost ? `
-            <div class="match-card-bottom">
-              <span class="match-card-meta">Tap to check in players</span>
-            </div>` : ''}
+              </span>` : allPaid ? `
+              <span class="match-card-meta" style="color:var(--paid)">All settled · ₹${m.totalCost}</span>` : !hasCost ? `
+              <span class="match-card-meta">Tap to check in players</span>` : ''}
+              <button type="button" class="btn-share btn-card-clone organizer-only" data-clone-match="${escapeAttr(m.matchId)}" aria-label="Clone match from ${escapeAttr(formatDate(m.date))}"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-copy"/></svg>Clone</button>
+            </div>
           </div>
         </div>`;
       cardIndex++;
