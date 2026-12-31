@@ -2,7 +2,7 @@
 // CricTracker — Frontend App
 // ============================================================
 
-const APP_VERSION = '2.3.1';
+const APP_VERSION = '2.4.0';
 
 function haptic(pattern) {
   try { if (navigator.vibrate) navigator.vibrate(pattern); } catch (e) {}
@@ -94,6 +94,7 @@ let _checkInPending = false;
 const _pickerSelectedMatch = new Set();
 const _pickerSelectedNew = new Set();
 let _cloneSourceId = null;
+let _returnTo = null;
 let _matchListCache = null;
 let _matchListCacheTime = 0;
 const MATCH_LIST_CACHE_MS = 15000;
@@ -657,7 +658,7 @@ function navigate(hash) {
 }
 
 function goBack() {
-  goHome();
+  navigate(_returnTo || '#/');
 }
 
 function goHome() {
@@ -818,7 +819,10 @@ async function handleRoute() {
 
   const applyRoute = () => {
     clearAppBusy();
-    if (!hash.startsWith('#/match/')) currentMatchId = null;
+    if (!hash.startsWith('#/match/')) {
+      currentMatchId = null;
+      _returnTo = null;
+    }
     const views = document.querySelectorAll('.view');
     views.forEach(v => { v.style.display = 'none'; v.classList.remove('view-enter'); });
 
@@ -1112,6 +1116,10 @@ function setupEventDelegation() {
   const statsWrap = document.getElementById('stats-table-wrap');
   if (statsWrap) {
     statsWrap.addEventListener('click', (e) => {
+      if (e.target.closest('a.history-row')) {
+        _returnTo = '#/stats';
+        return;
+      }
       const nudge = e.target.closest('[data-stats-nudge]');
       if (nudge) {
         nudgeStatsDuePlayer(nudge.dataset.statsNudge, nudge.dataset.statsDue);
@@ -3697,16 +3705,20 @@ function renderPlayerHistory(history) {
         : st === 'partial'
           ? `₹${h.due} left`
           : 'Unpaid';
-    return `<div class="history-row">
+    const canPay = (st === 'unpaid' || st === 'partial') && h.amount > 0 && !getAdminBypass();
+    return `<a class="history-row" href="${escapeAttr(buildMatchHash(h.matchId))}">
       <div class="history-row-top">
         <span class="history-date">${escapeHtml(dateStr)}</span>
         <span class="history-payto">Pay to: ${escapeHtml(h.payTo || '—')}</span>
       </div>
       <div class="history-row-bottom">
         <span class="history-amount">₹${h.amount}</span>
-        <span class="history-status ${paidClass}">${paidLabel}</span>
+        <span class="history-row-end">
+          ${h.amount > 0 || st === 'verified' ? `<span class="history-status ${paidClass}">${paidLabel}</span>` : '<span class="history-payto">No amount yet</span>'}
+          <span class="history-go">${canPay ? 'Mark paid' : 'Open'} ›</span>
+        </span>
       </div>
-    </div>`;
+    </a>`;
   }).join('') + '</div>';
 }
 
