@@ -7,7 +7,7 @@ compatibility_date = "2026-01-01"
 [[d1_databases]]
 binding = "DB"
 database_name = "crictracker"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "ad77d9ba-b6e8-47c4-9a55-e685aa8e43f2"
 
 [vars]
 # Optional: restrict CORS to your GitHub Pages origin, or keep "*" for local + mobile PWA testing.

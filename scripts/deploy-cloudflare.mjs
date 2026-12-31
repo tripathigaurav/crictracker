@@ -43,8 +43,7 @@ function login() {
       const url = out.match(/https:\/\/dash\.cloudflare\.com\/oauth2\/auth\S+(?=\s)/);
       if (!url || opened) return;
       opened = true;
-      const chrome = spawnSync('open', ['-na', 'Google Chrome', '--args', '--incognito', url[0]]);
-      if (chrome.status !== 0) spawnSync('open', [url[0]]);
+      spawnSync('open', [url[0]]);
       console.log('Waiting for Cloudflare sign-in in the browser window...');
     };
     child.stdout.on('data', onData);
