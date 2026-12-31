@@ -3057,3 +3057,7 @@ body:has(dialog[open]) {
   color: var(--accent);
   background: var(--accent-subtle);
 }
+
+button.readonly-pill { min-height: 32px; cursor: pointer; white-space: nowrap; }
+button.readonly-pill:hover { border-color: var(--info); }
+.btn-admin-top { white-space: nowrap; }

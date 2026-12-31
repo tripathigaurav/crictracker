@@ -2,7 +2,7 @@
 // CricTracker — Frontend App
 // ============================================================
 
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.1.1';
 
 function haptic(pattern) {
   try { if (navigator.vibrate) navigator.vibrate(pattern); } catch (e) {}
@@ -130,8 +130,56 @@ function getWriteToken(matchId) {
 
 const ADMIN_BYPASS_KEY = 'admin_bypass';
 
+// Signed-in organizers can look at the app as a player without signing out
+const PLAYER_VIEW_KEY = 'view_as_player';
+
+function isPlayerViewForced() {
+  try { return localStorage.getItem(PLAYER_VIEW_KEY) === '1'; } catch (e) { return false; }
+}
+
+function setPlayerViewForced(on) {
+  try {
+    if (on) localStorage.setItem(PLAYER_VIEW_KEY, '1');
+    else localStorage.removeItem(PLAYER_VIEW_KEY);
+  } catch (e) {}
+}
+
+function refreshAfterModeChange() {
+  updateModeBadge();
+  updateAdminButton();
+  const hash = window.location.hash || '#/';
+  if (hash === '#/new' && !getAdminBypass()) return navigate('#/');
+  if (currentMatchId) {
+    const section = document.getElementById('split-cost-section');
+    if (section) section.dataset.editing = '';
+    loadMatch(currentMatchId, { silent: true });
+  } else if (hash === '#/stats') {
+    loadStats();
+  }
+}
+
+function switchToOrganizer() {
+  if (isPlayerViewForced()) {
+    setPlayerViewForced(false);
+    if (getAdminBypass()) {
+      refreshAfterModeChange();
+      showToast('Organizer view');
+      return;
+    }
+  }
+  openAdminModal();
+}
+
+function switchToPlayer() {
+  setPlayerViewForced(true);
+  closeAdminModal();
+  refreshAfterModeChange();
+  showToast('Player view. Tap Player at the top to switch back');
+}
+
 function storeAdminBypass(token) {
   if (!token) return;
+  setPlayerViewForced(false);
   try {
     localStorage.setItem(ADMIN_BYPASS_KEY, token);
   } catch (e) {}
@@ -141,6 +189,7 @@ function storeAdminBypass(token) {
 }
 
 function clearAdminBypass() {
+  setPlayerViewForced(false);
   try {
     localStorage.removeItem(ADMIN_BYPASS_KEY);
   } catch (e) {}
@@ -150,6 +199,7 @@ function clearAdminBypass() {
 }
 
 function getAdminBypass() {
+  if (isPlayerViewForced()) return null;
   try {
     return localStorage.getItem(ADMIN_BYPASS_KEY)
       || sessionStorage.getItem(ADMIN_BYPASS_KEY)
@@ -782,7 +832,7 @@ async function handleRoute() {
       loadMatches();
       history.replaceState(null, '', '#/');
       if (getAdminBypass()) showToast('You are already signed in as organizer');
-      else openAdminModal();
+      else switchToOrganizer();
     } else if (hash === '#/new') {
       if (!getAdminBypass()) {
         showToast('Only organizers can do this — sign in first', 'error');
