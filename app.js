@@ -2,7 +2,7 @@
 // CricTracker — Frontend App
 // ============================================================
 
-const APP_VERSION = '2.4.0';
+const APP_VERSION = '2.5.0';
 
 function haptic(pattern) {
   try { if (navigator.vibrate) navigator.vibrate(pattern); } catch (e) {}
@@ -62,7 +62,7 @@ const API_URL = (typeof CRICKET_API_URL !== 'undefined') ? CRICKET_API_URL : '';
 const WRITE_ACTIONS = new Set([
   'createMatch', 'checkIn', 'checkInBatch', 'removePlayer', 'lockMatch', 'deleteMatch',
   'setPlayerAmount', 'renamePlayer', 'deletePlayer', 'addPlayer',
-  'verifyPaid', 'verifyAllClaimed', 'rejectClaim', 'reversePayment'
+  'verifyPaid', 'verifyAllClaimed', 'verifyClaims', 'rejectClaim', 'reversePayment'
 ]);
 const UPI_VPA_RE = /^[\w.\-]{2,}@[a-z]{2,}$/i;
 const UPI_PHONE_RE = /^\d{10}$/;
@@ -1526,6 +1526,7 @@ async function loadMatches(force = false) {
 }
 
 function renderMatchList(matches, listEl, emptyEl) {
+  renderChecksBanner(matches);
   const filterBar = document.getElementById('home-filter-bar');
   if (matches.length === 0) {
     if (filterBar) filterBar.style.display = 'none';
@@ -3341,6 +3342,101 @@ async function handleVerifyAllClaimed() {
   celebrateIfAllSettled();
 }
 
+// --- Payments to check, across every match ---
+let _claims = [];
+const _claimsOff = new Set();
+
+function renderChecksBanner(matches) {
+  const banner = document.getElementById('checks-banner');
+  if (!banner) return;
+  const count = matches.reduce((s, m) => s + (Number(m.claimedCount) || 0), 0);
+  const amount = matches.reduce((s, m) => s + (Number(m.claimedAmount) || 0), 0);
+  banner.hidden = !count;
+  document.getElementById('checks-banner-text').textContent =
+    `${count} payment${count === 1 ? '' : 's'} to check · ₹${Math.round(amount * 100) / 100}`;
+}
+
+async function openChecksModal() {
+  if (!getAdminBypass()) return showToast('Organizer login required', 'error');
+  setAppBusy(true, 'Loading payments…');
+  let data;
+  try {
+    data = await api('claims', {}, 'GET', { auth: true });
+  } finally {
+    setAppBusy(false);
+  }
+  if (data.error) return showToast(data.error, 'error');
+  _claims = data.claims || [];
+  _claimsOff.clear();
+  if (!_claims.length) {
+    showToast('Nothing to check right now');
+    return loadMatches(true);
+  }
+  renderChecksList();
+  document.getElementById('checks-modal').showModal();
+}
+
+function renderChecksList() {
+  let lastMatch = null;
+  document.getElementById('checks-list').innerHTML = _claims.map((c, i) => {
+    const header = c.matchId !== lastMatch
+      ? `<div class="checks-match">${escapeHtml(formatDate(c.date))} · paid to ${escapeHtml(c.payTo)}</div>` : '';
+    lastMatch = c.matchId;
+    const meta = [formatShortTime(c.claimTimestamp), c.note].filter(Boolean).join(' · ');
+    return `${header}
+      <label class="checks-row">
+        <input type="checkbox" data-claim="${i}" ${_claimsOff.has(i) ? '' : 'checked'}>
+        <span class="checks-who"><span class="checks-name">${escapeHtml(c.name)}</span>${meta ? `<span class="checks-meta">${escapeHtml(meta)}</span>` : ''}</span>
+        <span class="player-amount">₹${c.amount}</span>
+      </label>`;
+  }).join('');
+  updateChecksTotal();
+}
+
+function toggleClaim(input) {
+  const i = Number(input.dataset.claim);
+  if (input.checked) _claimsOff.delete(i);
+  else _claimsOff.add(i);
+  updateChecksTotal();
+}
+
+function updateChecksTotal() {
+  const picked = _claims.filter((_, i) => !_claimsOff.has(i));
+  const total = Math.round(picked.reduce((s, c) => s + c.amount, 0) * 100) / 100;
+  const btn = document.getElementById('checks-confirm');
+  btn.disabled = !picked.length;
+  btn.textContent = picked.length ? `Confirm ${picked.length} · ₹${total}` : 'Confirm';
+}
+
+function closeChecksModal() {
+  const modal = document.getElementById('checks-modal');
+  if (modal?.open) modal.close();
+}
+
+async function confirmChecks() {
+  const items = _claims.filter((_, i) => !_claimsOff.has(i))
+    .map(({ matchId, playerId, amount, claimTimestamp }) => ({ matchId, playerId, amount, claimTimestamp }));
+  if (!items.length) return;
+  setAppBusy(true, 'Confirming…');
+  document.getElementById('checks-confirm').disabled = true;
+  let data;
+  try {
+    data = await api('verifyClaims', { items }, 'POST');
+  } finally {
+    setAppBusy(false);
+    updateChecksTotal();
+  }
+  if (data.error) return showToast(data.error, 'error');
+  closeChecksModal();
+  invalidateMatchListCache();
+  invalidateMatchDetailCache();
+  invalidatePlayersCache();
+  invalidatePlayerHistoryCache();
+  const skipped = data.skippedCount ? ` ${data.skippedCount} changed since you opened this, so check again.` : '';
+  showToast(`Confirmed ${data.confirmedCount} · ₹${data.confirmedAmount}.${skipped}`, data.skippedCount ? 'info' : undefined);
+  loadMatches(true);
+}
+
 async function rejectPlayerClaim(playerName) {
   if (!_canWrite || !currentMatchId) return;
   if (!confirm(`Mark ${playerName}'s payment as not received?\n\nThey'll move back to Pending so you can send a reminder.`)) return;
@@ -3399,9 +3495,19 @@ async function togglePaid(el, playerName, paid) {
 let _statsLoadSeq = 0;
 let _statsSearchQuery = '';
 
+// Marked paid by the player, not yet confirmed by the organizer
+function statChecking(p) {
+  return Math.min(Number(p.claimedTotal) || 0, Number(p.outstanding) || 0);
+}
+
+// What the player still has to pay
+function statDue(p) {
+  return Math.round(((Number(p.outstanding) || 0) - statChecking(p)) * 100) / 100;
+}
+
 function applyStatsSortAndFilter(players) {
   let filtered = _statsFilter === 'dues'
-    ? players.filter(p => (Number(p.outstanding) || 0) > 0)
+    ? players.filter(p => statDue(p) > 0)
     : [...players];
 
   const q = (_statsSearchQuery || '').trim().toLowerCase();
@@ -3410,7 +3516,8 @@ function applyStatsSortAndFilter(players) {
   }
 
   filtered.sort((a, b) => {
-    const va = a[_statsSortKey], vb = b[_statsSortKey];
+    const value = p => _statsSortKey === 'outstanding' ? statDue(p) : p[_statsSortKey];
+    const va = value(a), vb = value(b);
     if (typeof va === 'string') {
       return _statsSortAsc ? va.localeCompare(vb) : vb.localeCompare(va);
     }
@@ -3463,7 +3570,7 @@ function renderStatsUI(players) {
 
   noStats.style.display = 'none';
   window._statsPlayers = players;
-  const duesCount = players.filter(p => (Number(p.outstanding) || 0) > 0).length;
+  const duesCount = players.filter(p => statDue(p) > 0).length;
   tableWrap.innerHTML = `
       <div class="stats-search-wrap">
         <input type="search" id="stats-search-input" class="input stats-search-input" placeholder="Search ${players.length} players…" value="${escapeAttr(_statsSearchQuery)}" oninput="setStatsSearch(this.value)" autocomplete="off">
@@ -3561,6 +3668,7 @@ function mergePlayerStats(players) {
       acc.totalOwed += other.totalOwed;
       acc.totalPaid += other.totalPaid;
       acc.outstanding += other.outstanding;
+      acc.claimedTotal = (acc.claimedTotal || 0) + (other.claimedTotal || 0);
     }
     merged.push(acc);
   }
@@ -3597,12 +3705,14 @@ function renderStatsCards(players) {
 }
 
 function renderStatCard(p, index = 0) {
-  const dueClass = p.outstanding > 0 ? 'due-positive' : 'due-zero';
+  const due = statDue(p);
+  const checking = statChecking(p);
+  const dueClass = due > 0 ? 'due-positive' : 'due-zero';
   const isAdmin = !!getAdminBypass();
   const adminHtml = isAdmin ? `
         <div class="stat-card-actions">
           <button type="button" class="stat-action-btn" title="Rename or remove player" data-rename-name="${escapeAttr(p.name)}" data-rename-id="${escapeAttr(p.playerId || '')}">✎</button>
-          ${p.outstanding > 0 ? `<button type="button" class="btn-nudge-player" data-stats-nudge="${escapeAttr(p.name)}" data-stats-due="${Number(p.outstanding) || 0}">Remind</button>` : ''}
+          ${due > 0 ? `<button type="button" class="btn-nudge-player" data-stats-nudge="${escapeAttr(p.name)}" data-stats-due="${due}">Remind</button>` : ''}
         </div>` : '';
   const expandable = p.playerId && p.matches > 0;
   const expandBtn = expandable ? `<button type="button" class="stat-expand-btn" data-player-id="${escapeAttr(p.playerId)}" title="Match history">▶</button>` : '';
@@ -3613,7 +3723,7 @@ function renderStatCard(p, index = 0) {
         <span class="stat-games">${p.matches} game${p.matches !== 1 ? 's' : ''}</span>
         ${expandBtn}
       </div>
-      <div class="stat-card-nums">
+      <div class="stat-card-nums${checking > 0 ? ' has-checking' : ''}">
         <div class="stat-num">
           <span class="stat-num-label">Owed</span>
           <span class="stat-num-val">₹${p.totalOwed}</span>
@@ -3621,10 +3731,14 @@ function renderStatCard(p, index = 0) {
         <div class="stat-num">
           <span class="stat-num-label">Paid</span>
           <span class="stat-num-val paid-val">₹${p.totalPaid}</span>
-        </div>
+        </div>${checking > 0 ? `
+        <div class="stat-num">
+          <span class="stat-num-label">Checking</span>
+          <span class="stat-num-val checking-val">₹${checking}</span>
+        </div>` : ''}
         <div class="stat-num">
           <span class="stat-num-label">Due</span>
-          <span class="stat-num-val ${dueClass}">₹${p.outstanding}</span>
+          <span class="stat-num-val ${dueClass}">₹${due}</span>
         </div>
       </div>
       <div class="stat-card-history" style="display:none"></div>
@@ -3921,11 +4035,12 @@ function buildStatsCsv(payload) {
     dateCount[m.date] = (dateCount[m.date] || 0) + 1;
     return dateCount[m.date] > 1 ? `${m.date} (${dateCount[m.date]})` : m.date;
   });
-  const rows = [['Player', 'Matches', 'Total share', 'Paid', 'Still due', ...headers]];
+  const rows = [['Player', 'Matches', 'Total share', 'Paid', 'Checking', 'Still due', ...headers]];
   byPlayer.forEach(({ name, entries }) => {
     const list = [...entries.values()];
     const sum = key => Math.round(list.reduce((s, e) => s + (Number(e[key]) || 0), 0) * 100) / 100;
-    rows.push([name, list.length, sum('amountOwed'), sum('verifiedPaid'), sum('due'),
+    rows.push([name, list.length, sum('amountOwed'), sum('verifiedPaid'), sum('claimedAmount'),
+      Math.round((sum('due') - sum('claimedAmount')) * 100) / 100,
       ...matches.map(m => entries.has(m.id) ? Number(entries.get(m.id).amountOwed) || 0 : '')]);
   });
   return rows.map(r => r.map(csvCell).join(',')).join('\r\n');

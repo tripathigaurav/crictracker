@@ -438,3 +438,42 @@ test('adjusted share: one player pays half, everyone else splits the rest', asyn
     db.close();
   }
 });
+
+test('bulk confirm across matches: organizer only, skips anything changed, never double counts', async () => {
+  const { db, get, post, login } = makeHarness();
+  try {
+    const token = await login();
+    const auth = { Authorization: `Bearer ${token}` };
+    const names = Array.from({ length: 20 }, (_, i) => `P${String(i).padStart(2, '0')}`);
+    const ids = [];
+    for (const date of ['2026-12-30', '2026-12-31']) {
+      const { data } = await post({ action: 'createMatch', date, payTo: 'Rajiv' }, token);
+      ids.push(data.matchId);
+      await post({ action: 'checkInBatch', matchId: data.matchId, playerNames: names });
+      await post({ action: 'lockMatch', matchId: data.matchId, totalCost: 4000 }, token);
+      for (const playerName of names) await post({ action: 'claimPaid', matchId: data.matchId, playerName });
+    }
+    assert.equal((await get('claims')).status, 401);
+    const items = (await get('claims', {}, auth)).data.claims;
+    assert.equal(items.length, 40);
+    assert.equal((await post({ action: 'verifyClaims', items })).status, 403);
+
+    const stats = async n => (await get('players')).data.players.find(p => p.name === n);
+    assert.equal((await stats('P05')).claimedTotal, 400);
+
+    // P00 withdraws one; P01 re-marks one with a different amount after the list was opened
+    await post({ action: 'cancelClaim', matchId: ids[0], playerName: 'P00' });
+    await post({ action: 'claimPaid', matchId: ids[0], playerName: 'P01', amount: 50 });
+
+    const done = (await post({ action: 'verifyClaims', items }, token)).data;
+    assert.deepEqual([done.confirmedCount, done.confirmedAmount, done.skippedCount], [38, 7600, 2]);
+    assert.equal((await post({ action: 'verifyClaims', items }, token)).data.confirmedCount, 0);
+
+    const p5 = await stats('P05');
+    assert.deepEqual([p5.totalPaid, p5.claimedTotal, p5.outstanding], [400, 0, 0]);
+    const left = (await get('claims', {}, auth)).data.claims;
+    assert.deepEqual(left.map(c => [c.name, c.amount]), [['P01', 50]]);
+  } finally {
+    db.close();
+  }
+});

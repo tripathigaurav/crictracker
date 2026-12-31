@@ -292,7 +292,7 @@ export async function handleGetPlayers(db) {
     rec.totalOwed = round2(rec.totalOwed + state.amountOwed);
     rec.totalPaid = round2(rec.totalPaid + state.verifiedPaid);
     rec.outstanding = round2(rec.outstanding + state.due);
-    rec.claimedTotal = round2(rec.claimedTotal + state.claimedAmount);
+    if (state.paymentStatus === 'claimed') rec.claimedTotal = round2(rec.claimedTotal + Math.min(state.claimedAmount, state.due));
     rec.creditTotal = round2(rec.creditTotal + state.credit);
   }
 
@@ -392,6 +392,7 @@ export async function handleExportBackup(db, key, token, env) {
       verifiedPaid: state.verifiedPaid,
       due: state.due,
       paymentStatus: state.paymentStatus,
+      claimedAmount: state.paymentStatus === 'claimed' ? Math.min(state.claimedAmount, state.due) : 0,
       paid: state.paid,
       paidTimestamp: state.paidTimestamp,
       claimNote: state.claimNote
@@ -905,6 +906,80 @@ export async function handleVerifyAllClaimed(db, body, request, env) {
 
   const updated = await loadMatchDetail(db, matchId);
   return { success: true, verifiedCount: claimedPlayers.length, match: updated, apiVersion: 2 };
+}
+
+// Every payment marked paid but not yet confirmed, across all matches
+async function loadOpenClaims(db) {
+  const [mpRes, evRes] = await db.batch([
+    db.prepare(`
+      SELECT mp.match_id, mp.player_id, mp.amount_owed, p.name, m.date, m.pay_to, m.total_cost
+      FROM match_players mp
+      JOIN players p ON p.id = mp.player_id
+      JOIN matches m ON m.id = mp.match_id
+      WHERE m.total_cost > 0
+      ORDER BY m.date DESC, m.created_at DESC, p.name COLLATE NOCASE ASC
+    `),
+    db.prepare('SELECT match_id, player_id, event_type, amount, note, created_at FROM payment_events ORDER BY created_at ASC, rowid ASC')
+  ]);
+  const events = new Map();
+  for (const ev of evRes.results || []) {
+    const key = `${ev.match_id}::${ev.player_id}`;
+    if (!events.has(key)) events.set(key, []);
+    events.get(key).push(ev);
+  }
+  const claims = [];
+  for (const row of mpRes.results || []) {
+    const state = derivePlayerPaymentState(row.amount_owed, events.get(`${row.match_id}::${row.player_id}`), row.total_cost);
+    if (state.paymentStatus !== 'claimed') continue;
+    claims.push({
+      matchId: row.match_id,
+      playerId: row.player_id,
+      name: row.name,
+      date: row.date,
+      payTo: row.pay_to,
+      amount: state.claimedAmount,
+      note: state.claimNote,
+      claimTimestamp: state.claimTimestamp
+    });
+  }
+  return claims;
+}
+
+export async function handleGetClaims(db, token, env) {
+  if (!(await isOrganizerAuthorized(token, env))) return { error: 'Organizer login required', _status: 401 };
+  return { claims: await loadOpenClaims(db), apiVersion: 2 };
+}
+
+// Confirms only what the organizer saw: anything withdrawn or changed since is skipped
+export async function handleVerifyClaims(db, body, request, env) {
+  if (!(await isOrganizerAuthorized(extractRequestToken(body, request), env))) {
+    return { error: 'Only organizer can confirm payments', _status: 403 };
+  }
+  const items = Array.isArray(body.items) ? body.items : [];
+  if (!items.length) return { error: 'Nothing selected' };
+
+  const key = c => `${c?.matchId}::${c?.playerId}::${round2(c?.amount)}::${c?.claimTimestamp}`;
+  const wanted = new Set(items.map(key));
+  const confirmed = (await loadOpenClaims(db)).filter(c => wanted.has(key(c)));
+
+  const ts = nowISO();
+  const stmts = [];
+  for (let i = 0; i < confirmed.length; i += 15) { // D1 allows 100 values per statement
+    const chunk = confirmed.slice(i, i + 15);
+    stmts.push(db.prepare(`
+      INSERT INTO payment_events (id, match_id, player_id, event_type, amount, actor, note, created_at)
+      VALUES ${chunk.map(() => "(?, ?, ?, 'verified', ?, 'organizer', ?, ?)").join(', ')}
+    `).bind(...chunk.flatMap(c => [generateId(), c.matchId, c.playerId, c.amount, c.note || '', ts])));
+  }
+  if (stmts.length) await db.batch(stmts);
+
+  return {
+    success: true,
+    confirmedCount: confirmed.length,
+    confirmedAmount: round2(confirmed.reduce((s, c) => s + c.amount, 0)),
+    skippedCount: wanted.size - confirmed.length,
+    apiVersion: 2
+  };
 }
 
 export async function handleRejectClaim(db, body, request, env) {

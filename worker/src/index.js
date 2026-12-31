@@ -22,6 +22,8 @@ import {
   handleCancelClaim,
   handleVerifyPaid,
   handleVerifyAllClaimed,
+  handleGetClaims,
+  handleVerifyClaims,
   handleRejectClaim,
   handleReversePayment,
   handleMarkPaid,
@@ -90,6 +92,9 @@ export default {
           case 'playerHistory':
             result = await handleGetPlayerHistory(db, url.searchParams.get('id'));
             break;
+          case 'claims':
+            result = await handleGetClaims(db, extractRequestToken({}, request), env);
+            break;
           case 'export':
           case 'exportBackup': {
             const key = url.searchParams.get('key') || '';
@@ -151,6 +156,9 @@ export default {
             break;
           case 'verifyAllClaimed':
             result = await handleVerifyAllClaimed(db, body, request, env);
+            break;
+          case 'verifyClaims':
+            result = await handleVerifyClaims(db, body, request, env);
             break;
           case 'rejectClaim':
             result = await handleRejectClaim(db, body, request, env);

@@ -263,13 +263,23 @@ test('Excel stats: totals, one column per match, and names cannot run as formula
     flatPayments: [
       { matchId: 'm1', playerId: 'a', amountOwed: 400, verifiedPaid: 400, due: 0 },
       { matchId: 'm3', playerId: 'a', amountOwed: 200, verifiedPaid: 0, due: 200 },
-      { matchId: 'm2', playerId: 'b', amountOwed: 423, verifiedPaid: 0, due: 423 }
+      { matchId: 'm2', playerId: 'b', amountOwed: 423, verifiedPaid: 0, claimedAmount: 400, due: 423 }
     ]
   });
   assert.deepEqual(csv.split('\r\n'), [
-    'Player,Matches,Total share,Paid,Still due,2026-12-24,2026-12-31,2026-12-31 (2)',
-    'Duke,2,600,400,200,400,,200',
-    "'=1+1,1,423,0,423,,423,",
-    '"Singh, ""R""",0,0,0,0,,,'
+    'Player,Matches,Total share,Paid,Checking,Still due,2026-12-24,2026-12-31,2026-12-31 (2)',
+    'Duke,2,600,400,0,200,400,,200',
+    "'=1+1,1,423,0,400,23,,423,",
+    '"Singh, ""R""",0,0,0,0,0,,,'
   ]);
+});
+
+test('money marked paid shows as Checking, not Due, and is not chased', () => {
+  const { sandbox } = loadAppSandbox();
+  vm.runInContext(`getAdminBypass = () => 'x'; escapeHtml = s => String(s);`, sandbox);
+  const card = p => sandbox.renderStatCard({ name: 'Biplav', playerId: 'p', matches: 2, totalOwed: 507, totalPaid: 0, outstanding: 507, ...p });
+  const some = card({ claimedTotal: 271 });
+  assert.ok(some.includes('Checking') && some.includes('₹271') && some.includes('data-stats-due="236"'));
+  assert.ok(!card({ claimedTotal: 507 }).includes('data-stats-nudge'));
+  assert.ok(!card({ claimedTotal: 0 }).includes('Checking'));
 });
